@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import plugin from '../../lib/plugins/plugin.js'
 import { classifyError, makeEvent, parseCookie, publishEvent } from './miao-core.js'
-import { processInbox, updateSkYaml } from './miao-inbox.js'
+import { commitSkYaml, prepareSkYaml, processInbox } from './miao-inbox.js'
 
 const INSTALLED = Symbol.for('gsmiao-sync.miao.hooks.v1')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -12,6 +12,8 @@ let inboxTimer = null
 let inboxRunning = false
 
 async function applyNativeDirective(d) {
+  // Validate/render YAML ownership before touching Miao's database.
+  const preparedYaml = prepareSkYaml(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${d.qq}.yaml`), d)
   const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
   const MysUser = (await import('../genshin/model/mys/MysUser.js')).default
   const e = { user_id: d.qq }
@@ -24,7 +26,7 @@ async function applyNativeDirective(d) {
   await user.addMysUser(mys)
   try { await mys.initCache?.() } catch {}
   await user.save()
-  updateSkYaml(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${d.qq}.yaml`), d)
+  commitSkYaml(preparedYaml)
 }
 
 function startInboxWatcher() {
@@ -45,10 +47,9 @@ async function resolveMysContext(e = {}, uid = '', game = 'gs') {
       const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
       const user = await NoteUser.create(e)
       const g = ['gs', 'sr', 'zzz'].includes(game) ? game : 'gs'
-      const mys = user?.getMysUser?.(g)
-      const owned = user?.getUidMapList?.(g, 'ck')?.map || {}
-      if (!mys || (uid && !owned[String(uid)])) return { qq: String(e?.user_id || ''), ltuid: '', uid: String(uid || '') }
-      ltuid = String(mys?.ltuid || '')
+      const matching = Object.values(user?.mysUsers || {}).filter(m => m?.ck && (!uid || m?.hasUid?.(String(uid), g)))
+      if (matching.length !== 1) return { qq: String(e?.user_id || ''), ltuid: '', uid: String(uid || '') }
+      ltuid = String(matching[0]?.ltuid || '')
     } catch {}
   }
   return { qq: String(e?.user_id || ''), ltuid: String(ltuid || ''), uid: String(uid || '') }

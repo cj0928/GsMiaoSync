@@ -80,7 +80,7 @@ def build_plan(g: dict[str, Account], m: dict[str, Account], miao_warnings: list
                 plan.actions.append(Action("conflict", "primary_uid", qq, {"game": game, "gscore": gp, "miao": mp, "reason": "different_primary_uid_kept_unchanged"}))
             elif gp and not mp:
                 plan.actions.append(Action("set_primary", "miao", qq, {"game": game, "uid": gp}))
-            elif mp and not gp:
+            elif mp and not gp and (ga.credentials or any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values())):
                 plan.actions.append(Action("set_primary", "gscore", qq, {"game": game, "uid": mp}))
         for ltuid in sorted(set(ga.credentials) | set(ma.credentials)):
             gc, mc = ga.credentials.get(ltuid), ma.credentials.get(ltuid)
@@ -311,7 +311,9 @@ def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, A
                 for game in GAMES:
                     key = ("uid" if game == "gs" else game + "_uid")
                     if key in cols:
-                        vals[key] = ma.primary.get(game) or (sorted(ma.owned[game])[0] if ma.owned[game] else None)
+                        owned = ma.owned_by_credential.get(str(a.detail["ltuid"]), {}).get(game, set())
+                        preferred = ma.primary.get(game)
+                        vals[key] = preferred if preferred in owned else (sorted(owned)[0] if owned else None)
                 keys = [k for k in vals if k in cols]
                 con.execute(f"insert into gsuser({','.join(keys)}) values({','.join('?' for _ in keys)})", [vals[k] for k in keys]); counts["credentials"] += 1
                 if not con.execute("select 1 from gsbind where bot_id=? and user_id=?", (bot_id, a.qq)).fetchone():

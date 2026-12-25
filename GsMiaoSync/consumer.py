@@ -155,7 +155,8 @@ async def _process_once_unlocked(cfg: dict[str, Any] | None = None, *, validator
 async def process_once(cfg: dict[str, Any] | None = None, *, validator=validate_sk) -> dict[str, int]:
     cfg = cfg or load_config()
     root = event_dir(cfg)
-    if not readiness(cfg)["ready"] or not root.is_dir() or not any(root.glob("*.json")):
+    if (not readiness(cfg)["ready"] or not root.is_dir()
+            or (not any(root.glob("*.json")) and not any(root.glob("*.processing.*")))):
         return {"processed": 0, "noop": 0, "directed": 0, "retried": 0, "failed": 0}
     lock_ctx = sync_lock(cfg); await asyncio.to_thread(lock_ctx.__enter__)
     try: return await _process_once_unlocked(cfg, validator=validator)
@@ -166,6 +167,10 @@ async def run_forever() -> None:
     while True:
         try:
             cfg = load_config(); await process_once(cfg)
+            try:
+                from .gscore_hooks import install_gscore_hooks
+                await install_gscore_hooks()
+            except Exception: pass
             await asyncio.sleep(max(1.0, float(cfg.get("event_poll_sec", 3))))
         except asyncio.CancelledError: raise
         except Exception: await asyncio.sleep(5)

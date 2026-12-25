@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import hashlib, json, os, shutil, sqlite3, tempfile, time
+import hashlib, json, os, shutil, sqlite3, tempfile, time, uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -99,7 +99,7 @@ def _sqlite_copy(src: Path, dst: Path) -> None:
 
 
 def backup(cfg: dict[str, Any]) -> Path:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     dest = DATA_DIR / "backups" / stamp; dest.mkdir(parents=True, exist_ok=False)
     for name, key in (("gscore.db", "gscore_db"), ("miao.db", "miao_db")):
         src = Path(cfg[key])

@@ -97,3 +97,18 @@ Miao 原生登录/面板刷新结束
 - 本地 GsCore 环境已实际调用安装函数，GsUser hook 标记为 True；未触发真实扫码写库，也未发测试垃圾事件。
 
 仍未解决/未端到端实测：`applyNativeDirective` 的真实隔离 DB 原生写入仍待实测；GsCore hook 需要在下一次真实原生登录/刷新时观察事件；消费者可在实际长期运行 GsCore 进程中继续观察。
+
+## 第三轮审查修复（本地，尚未上传）
+
+- Miao inbox 失败摘要移到 `inbox/failed/`，扫描排除 `.failed.json`；正式 `miao-inbox.test.mjs` 连跑两轮断言不递归。
+- 面板事件改为遍历该 QQ 的 `mysUsers`，用 `hasUid(uid, game)` 找唯一匹配；多个匹配不猜。
+- GsCore 登录 hook：兼容 insert_data 位置参数、按 ltuid/凭据私有 UID 精确匹配、仅单一凭据时允许 user_id-only；要求 CookieToken 与 Stoken 均存在，事件编号包含两者摘要，避免分步写库被去重。
+- GsCore 面板 hook：只对 `owned_by_credential` 证明拥有该 UID 的凭据发事件，不再按 gsbind 中所有绑定者广播。
+- 后台消费者运行循环和主人命令入口会幂等懒安装 GsCore hooks；每次触发重新调用 load_config，消除陈旧配置。
+- 空队列短路改为同时检查 `.processing.*`，允许崩溃残留在重启后恢复。
+- Miao inbox 先 prepare YAML（归属歧义直接拒绝），通过后才写原生 DB，最后提交 YAML；新增正式 Node 测试 3 项。
+- 新 GsCore 行只使用该 ltuid 的私有 owned UID；缺完整凭据时不生成 gscore set_primary；备份名加入随机后缀。
+
+本轮验证：Python 18 项通过；Miao 端正式 Node 测试共 7 项（miao-core 4 + miao-inbox 3）通过。
+
+仍需实机复核：`applyNativeDirective` 对隔离真实 Miao DB 的 `MysUser` 原生写入；GsCore hook 真实登录/刷新出口；长期运行消费者日志。

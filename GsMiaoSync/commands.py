@@ -15,6 +15,7 @@ from .engine import apply_gscore_to_miao, apply_miao_to_gscore, build_plan
 from .storage import backup, load_config, load_json, path_diagnostics, plan_id, readiness, save_json, sync_lock
 from .capabilities import render_capabilities
 from .health import check_conflicts
+from .consumer import start_background_consumer
 
 sv = SV("GsMiao互通", pm=6, priority=1)
 
@@ -57,6 +58,7 @@ def _summary(g: dict, m: dict, plan) -> str:
 async def status(bot: Bot, ev: Event):
     if not _is_master(ev):
         await bot.send("仅主人可以查看本地账号桥状态。"); return
+    start_background_consumer()
     try:
         cfg = load_config(); gate = readiness(cfg)
         if not gate["ready"]:
@@ -85,6 +87,7 @@ async def paths(bot: Bot, ev: Event):
 async def dry_run(bot: Bot, ev: Event):
     if not _is_master(ev):
         await bot.send("仅主人可以执行互通预检。"); return
+    start_background_consumer()
     try:
         cfg = load_config(); gate = readiness(cfg)
         if not gate["ready"]:
@@ -104,6 +107,7 @@ async def dry_run(bot: Bot, ev: Event):
 async def apply(bot: Bot, ev: Event):
     if not _is_master(ev):
         await bot.send("仅主人可以应用互通变更。"); return
+    start_background_consumer()
     import re
     match = re.search(r"([0-9a-f]{12})", str(getattr(ev, "raw_text", "") or getattr(ev, "text", "")))
     provided = match.group(1) if match else ""

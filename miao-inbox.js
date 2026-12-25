@@ -10,7 +10,7 @@ export function validateDirective(d) {
   return d
 }
 
-export function updateSkYaml(file, directive) {
+export function prepareSkYaml(file, directive) {
   let data = {}
   if (fs.existsSync(file)) {
     const parsed = YAML.parse(fs.readFileSync(file, 'utf8'))
@@ -31,10 +31,18 @@ export function updateSkYaml(file, directive) {
     if (!hint) throw new Error('ambiguous_yaml_uid_owner')
     data[hint] = { stuid: lt, stoken: String(sk.stoken), ltoken: String(sk.ltoken || ''), mid: String(sk.mid), uid: String(hint), userId: String(directive.qq), is_sign: true }
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmp, YAML.stringify(data), { encoding: 'utf8', mode: 0o600 })
-  fs.renameSync(tmp, file)
+  return { file, content: YAML.stringify(data) }
+}
+
+export function commitSkYaml(prepared) {
+  fs.mkdirSync(path.dirname(prepared.file), { recursive: true })
+  const tmp = `${prepared.file}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, prepared.content, { encoding: 'utf8', mode: 0o600 })
+  fs.renameSync(tmp, prepared.file)
+}
+
+export function updateSkYaml(file, directive) {
+  const prepared = prepareSkYaml(file, directive); commitSkYaml(prepared); return prepared
 }
 
 export async function processInbox(root, applyNative) {
@@ -45,7 +53,7 @@ export async function processInbox(root, applyNative) {
     const stale = path.join(dir, staleName), originalName = staleName.split('.processing.')[0], original = path.join(dir, originalName)
     try { if (Date.now() - fs.statSync(stale).mtimeMs > 300000 && !fs.existsSync(original)) fs.renameSync(stale, original); else if (Date.now() - fs.statSync(stale).mtimeMs > 300000) fs.unlinkSync(stale) } catch {}
   }
-  for (const name of fs.readdirSync(dir).filter(x => x.endsWith('.json'))) {
+  for (const name of fs.readdirSync(dir).filter(x => x.endsWith('.json') && !x.endsWith('.failed.json'))) {
     const src = path.join(dir, name), work = `${src}.processing.${process.pid}`
     try { fs.renameSync(src, work) } catch { continue }
     try {
@@ -56,7 +64,8 @@ export async function processInbox(root, applyNative) {
       // Never retain plaintext CK/SK in a failed diagnostic. Delete the private handoff immediately.
       let id = '', qq = '', ltuid = ''
       try { const d = JSON.parse(fs.readFileSync(work, 'utf8')); id = String(d.directive_id || ''); qq = String(d.qq || ''); ltuid = String(d.ltuid || '') } catch {}
-      const failed = path.join(dir, `${name}.failed.json`)
+      const failedDir = path.join(dir, 'failed'); fs.mkdirSync(failedDir, { recursive: true, mode: 0o700 })
+      const failed = path.join(failedDir, `${name}.failed.json`)
       try { fs.writeFileSync(failed, JSON.stringify({ directive_id: id, qq, ltuid, error: String(err?.message || err).slice(0, 80), at: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 }); fs.unlinkSync(work) } catch {}
       result.failed++
     }
