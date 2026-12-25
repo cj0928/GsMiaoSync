@@ -2,7 +2,7 @@
 
 GsCore 与 Miao-Yunzai 的本地账号桥：默认只做预检，写入必须由主人再次确认。
 
-> **当前发布状态**：0.1.0。账号、绑定、SK、派生 CK 的离线同步核心可用；在线原生事件钩子和 Miao 伴随模块尚未接线。也就是说，登录或刷新面板不会自动触发同步，应用写入前仍需停止 Miao。
+> **当前发布状态**：0.1.0。账号、绑定、SK、派生 CK 的离线同步核心可用。Miao 伴随端已能在米游社登录成功、面板刷新成功或明确认证失效时写出脱敏事件文件；GsCore 侧已实现事件决策规则，但后台消费事件并在线写入目标 bot 的最后一层尚未接线。因此当前应用写入前仍需停止 Miao。
 
 ## 安装
 
@@ -21,6 +21,17 @@ cp config.example.json gsuid_core/gsuid_core/plugins/GsMiaoSync/data/config.json
 ```
 
 插件只从这两个主目录按固定布局定位数据库和 xiaoyao YAML。`data/` 已被 git 忽略，包含运行配置、脱敏报告和数据库备份，禁止提交到仓库。
+
+### Miao 伴随端
+
+同一个仓库也可以直接克隆到 Miao 插件目录：
+
+```bash
+cd /path/to/Miao-Yunzai/plugins
+git clone https://github.com/cj0928/GsMiaoSync.git
+```
+
+Miao 加载根目录 `index.js`。伴随端只负责发出 `mys_login_success`、`panel_refresh_success`、`panel_refresh_auth_failed` 事件，不直接改 CK/SK；事件写入 `<Miao主目录>/data/gsmiao-sync/events/`，不含令牌原文。发送 `#gsmiao状态` 可以查看伴随端是否已加载和待处理事件数。
 
 ## 边界
 
