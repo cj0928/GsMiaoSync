@@ -19,7 +19,13 @@ async def validate_sk(cred: Any) -> bool | None:
         from gsuid_core.utils.api.mys_api import mys_api
         app_cookie = f"stuid={s['account_id']};stoken={s['stoken']};mid={s['mid']}"
         data = await mys_api.get_cookie_token_by_stoken(s["stoken"], s["account_id"], app_cookie)
-        return isinstance(data, dict) and bool(data.get("cookie_token"))
+        if isinstance(data, dict) and data.get("cookie_token") and data.get("retcode", 0) == 0:
+            return True
+        code = data.get("retcode") if isinstance(data, dict) else data
+        if str(code) in {"-100", "-1001", "10001"}:
+            return False
+        # 429, captcha 1034, timeouts, maintenance and malformed replies are unknown, never invalid.
+        return None
     except Exception:
         return None  # network/protocol failure is not proof that SK expired
 

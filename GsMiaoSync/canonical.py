@@ -67,18 +67,31 @@ class Credential:
     def miao_cookie(self) -> str:
         s = self.semantic()
         p = []
-        if s["account_id"]: p.append(f"ltuid={s['account_id']}")
-        if s["mid"]: p += [f"account_mid_v2={s['mid']}", f"ltmid_v2={s['mid']}"]
-        if s["cookie_token"]: p.append(f"cookie_token_v2={s['cookie_token']}")
-        if s["ltoken"]: p.append(f"ltoken_v2={s['ltoken']}")
+        v2 = s["cookie_token"].startswith("v2_") or bool(self.ck_fields.get("cookie_token_v2"))
+        if s["account_id"]:
+            p.append(f"ltuid={s['account_id']}")
+            if v2: p.append(f"ltuid_v2={s['account_id']}")
+        if s["mid"] and v2: p += [f"account_mid_v2={s['mid']}", f"ltmid_v2={s['mid']}"]
+        if s["cookie_token"]: p.append(("cookie_token_v2=" if v2 else "cookie_token=") + s["cookie_token"])
+        if s["ltoken"]:
+            lv2 = s["ltoken"].startswith("v2_") or bool(self.ck_fields.get("ltoken_v2")) or bool(self.sk_fields.get("ltoken_v2"))
+            p.append(("ltoken_v2=" if lv2 else "ltoken=") + s["ltoken"])
         return ";".join(p)
 
     def gscore_cookie(self) -> str:
         s = self.semantic(); p = []
-        if s["account_id"]: p += [f"account_id={s['account_id']}", f"ltuid={s['account_id']}"]
-        if s["cookie_token"]: p += [f"cookie_token={s['cookie_token']}", f"cookie_token_v2={s['cookie_token']}"]
-        if s["ltoken"]: p += [f"ltoken={s['ltoken']}", f"ltoken_v2={s['ltoken']}"]
-        if s["mid"]: p += [f"account_mid_v2={s['mid']}", f"ltmid_v2={s['mid']}"]
+        v2 = s["cookie_token"].startswith("v2_") or bool(self.ck_fields.get("cookie_token_v2"))
+        if s["account_id"]:
+            p += [f"account_id={s['account_id']}", f"ltuid={s['account_id']}"]
+            if v2: p += [f"account_id_v2={s['account_id']}", f"ltuid_v2={s['account_id']}"]
+        if s["cookie_token"]:
+            if v2: p += [f"cookie_token={s['cookie_token']}", f"cookie_token_v2={s['cookie_token']}"]
+            else: p.append(f"cookie_token={s['cookie_token']}")
+        if s["ltoken"]:
+            lv2 = s["ltoken"].startswith("v2_") or bool(self.ck_fields.get("ltoken_v2")) or bool(self.sk_fields.get("ltoken_v2"))
+            if lv2: p += [f"ltoken={s['ltoken']}", f"ltoken_v2={s['ltoken']}"]
+            else: p.append(f"ltoken={s['ltoken']}")
+        if s["mid"] and v2: p += [f"account_mid_v2={s['mid']}", f"ltmid_v2={s['mid']}"]
         return ";".join(p)
 
     def gscore_stoken(self) -> str:

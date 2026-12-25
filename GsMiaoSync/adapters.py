@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from .canonical import GAMES, Account, Credential, parse_cookie
+from .canonical import GAMES, Account, Credential, parse_cookie, pick
 
 QQ_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 
@@ -62,20 +62,21 @@ class GsCoreAdapter:
                 ck = parse_cookie(d.get("cookie"))
                 sk = parse_cookie(d.get("stoken"))
                 cred_hint = str(d.get("mys_id") or "").strip()
-                ltuid = cred_hint if cred_hint.isdigit() else (ck.get("ltuid") or sk.get("stuid") or "")
+                ltuid = cred_hint if cred_hint.isdigit() else (pick(ck, "account_id") or pick(sk, "account_id"))
                 if ltuid and (ck or sk):
                     acc.credentials[ltuid] = Credential(ltuid, "mys", ck, sk, str(d.get("device_id") or ""))
                 for game in GAMES:
-                    value = str(d.get(game + "_uid") or "").strip()
+                    column = "uid" if game == "gs" else game + "_uid"
+                    value = str(d.get(column) or "").strip()
                     if value.isdigit():
                         acc.primary[game] = value
                         acc.owned[game].add(value)
             primary_seen: dict[tuple[str, str], str] = {}
             for row in con.execute("select * from gsbind where bot_id=?", (self.bot_id,)):
                 qq = str(row["user_id"] or "")
-                if qq not in accounts:
+                if not QQ_RE.fullmatch(qq):
                     continue
-                acc = accounts[qq]
+                acc = accounts.setdefault(qq, Account("gscore", qq, self.bot_id))
                 for game in GAMES:
                     column = "uid" if game == "gs" else game + "_uid"
                     if column not in row.keys():
@@ -104,19 +105,18 @@ class MiaoAdapter:
         self.sk_dir = Path(sk_dir)
         self.warnings: list[str] = []
 
-    def _read_sk(self, qq: str) -> tuple[dict[str, str], str]:
+    def _read_sk(self, qq: str) -> dict[str, dict[str, str]]:
         path = self.sk_dir / f"{qq}.yaml"
         if not path.is_file():
-            return {}, ""
+            return {}
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError) as exc:
             self.warnings.append(f"Miao SK YAML 无法读取：{qq}（{type(exc).__name__}）")
-            return {}, ""
+            return {}
         if not isinstance(data, dict):
-            return {}, ""
-        chosen: dict[str, str] = {}
-        raw_stoken = ""
+            return {}
+        by_account: dict[str, dict[str, str]] = {}
         for entry in data.values():
             if not isinstance(entry, dict):
                 continue
@@ -124,12 +124,16 @@ class MiaoAdapter:
             current = entry.get("stoken_v2") or entry.get("stoken") or ""
             if not current:
                 continue
-            if raw_stoken and current != raw_stoken:
-                self.warnings.append(f"Miao SK YAML 存在互相冲突的 Stoken，已采用第一条：{qq}")
-                break
-            raw_stoken = current
-            chosen = chosen or entry
-        return chosen, str(next(iter(data.keys()), ""))
+            owner = str(entry.get("stuid_v2") or entry.get("stuid") or entry.get("account_id") or "")
+            if not owner.isdigit():
+                self.warnings.append(f"Miao SK YAML 条目缺少归属 ltuid，已跳过：{qq}")
+                continue
+            previous = by_account.get(owner)
+            if previous and (previous.get("stoken_v2") or previous.get("stoken")) != current:
+                self.warnings.append(f"Miao SK YAML 同一账号存在冲突 Stoken，已采用第一条：{qq}/{owner}")
+                continue
+            by_account.setdefault(owner, entry)
+        return by_account
 
     def snapshot(self) -> dict[str, Account]:
         accounts: dict[str, Account] = {}
@@ -159,14 +163,14 @@ class MiaoAdapter:
                             value = str(item.get("uid") if isinstance(item, dict) else uid)
                             if value.isdigit(): acc.binds[game].add(value)
                 ltuids = [x for x in str(row["ltuids"] or "").split(",") if x.strip().isdigit()]
-                sk, _key_hint = self._read_sk(qq)
+                sk_by_account = self._read_sk(qq)
                 for ltuid in ltuids:
                     m = con.execute("select * from MysUsers where ltuid=?", (int(ltuid),)).fetchone()
                     if m is None:
                         self.warnings.append(f"Miao 用户引用了不存在的米游社账号：{qq}")
                         continue
                     ck = parse_cookie(m["ck"])
-                    sk_for_account = sk if str(sk.get("stuid_v2") or sk.get("stuid") or "") in ("", ltuid) else {}
+                    sk_for_account = sk_by_account.get(str(ltuid), {})
                     acc.credentials[ltuid] = Credential(ltuid, str(m["type"] or "mys"), ck, sk_for_account, str(m["device"] or ""))
                     try:
                         owned = json.loads(m["uids"] or "{}") or {}

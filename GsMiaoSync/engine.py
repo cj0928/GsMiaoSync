@@ -77,29 +77,39 @@ def build_plan(g: dict[str, Account], m: dict[str, Account], miao_warnings: list
                 plan.actions.append(Action("add_binding", "gscore", qq, {"game": game, "uid": uid}))
             gp, mp = ga.primary.get(game, ""), ma.primary.get(game, "")
             if gp and mp and gp != mp:
-                plan.actions.append(Action("conflict", "primary_uid", qq, {"game": game, "gscore": gp, "miao": mp, "winner": "gscore"}))
+                plan.actions.append(Action("conflict", "primary_uid", qq, {"game": game, "gscore": gp, "miao": mp, "reason": "different_primary_uid_kept_unchanged"}))
             elif gp and not mp:
                 plan.actions.append(Action("set_primary", "miao", qq, {"game": game, "uid": gp}))
+            elif mp and not gp:
+                plan.actions.append(Action("set_primary", "gscore", qq, {"game": game, "uid": mp}))
         for ltuid in sorted(set(ga.credentials) | set(ma.credentials)):
             gc, mc = ga.credentials.get(ltuid), ma.credentials.get(ltuid)
             if gc and not mc:
-                plan.actions.append(Action("create_miao_credential", "miao", qq, {"ltuid": ltuid, "hashes": gc.fingerprint()}))
+                if gc.semantic().get("stoken") and gc.semantic().get("cookie_token"):
+                    plan.actions.append(Action("create_miao_credential", "miao", qq, {"ltuid": ltuid, "hashes": gc.fingerprint()}))
+                else:
+                    plan.actions.append(Action("conflict", "credential", qq, {"ltuid": ltuid, "reason": "gscore_sk_or_derived_ck_missing"}))
             elif mc and not gc:
-                plan.actions.append(Action("create_gscore_credential", "gscore", qq, {"ltuid": ltuid, "hashes": mc.fingerprint()}))
+                if mc.semantic().get("stoken") and mc.semantic().get("cookie_token"):
+                    plan.actions.append(Action("create_gscore_credential", "gscore", qq, {"ltuid": ltuid, "hashes": mc.fingerprint()}))
+                else:
+                    plan.actions.append(Action("conflict", "credential", qq, {"ltuid": ltuid, "reason": "miao_sk_or_derived_ck_missing"}))
             elif gc and mc:
                 gs, ms = gc.semantic(), mc.semantic()
                 gsk, msk = gs.get("stoken", ""), ms.get("stoken", "")
                 if gsk and not msk:
-                    plan.actions.append(Action("publish_sk_to_miao", "miao", qq, {"ltuid": ltuid, "stoken_hash": digest(gsk)}))
+                    if gs.get("cookie_token"): plan.actions.append(Action("publish_sk_to_miao", "miao", qq, {"ltuid": ltuid, "stoken_hash": digest(gsk)}))
+                    else: plan.actions.append(Action("conflict", "credential", qq, {"ltuid": ltuid, "reason": "gscore_derived_ck_missing"}))
                 elif msk and not gsk:
-                    plan.actions.append(Action("publish_sk_to_gscore", "gscore", qq, {"ltuid": ltuid, "stoken_hash": digest(msk)}))
+                    if ms.get("cookie_token"): plan.actions.append(Action("publish_sk_to_gscore", "gscore", qq, {"ltuid": ltuid, "stoken_hash": digest(msk)}))
+                    else: plan.actions.append(Action("conflict", "credential", qq, {"ltuid": ltuid, "reason": "miao_derived_ck_missing"}))
                 elif gsk != msk:
                     # Two real scans issue different SKs. Never combine fields from different sessions.
                     health = health or {}
                     chosen = choose_sk_source(health.get(f"{qq}:{ltuid}:gscore"), health.get(f"{qq}:{ltuid}:miao"))
-                    if chosen == "gscore" and gsk:
+                    if chosen == "gscore" and gsk and gs.get("cookie_token"):
                         plan.actions.append(Action("publish_sk_to_miao", "miao", qq, {"ltuid": ltuid, "stoken_hash": digest(gsk), "replaces": digest(msk)}))
-                    elif chosen == "miao" and msk:
+                    elif chosen == "miao" and msk and ms.get("cookie_token"):
                         plan.actions.append(Action("publish_sk_to_gscore", "gscore", qq, {"ltuid": ltuid, "stoken_hash": digest(msk), "replaces": digest(gsk)}))
                     else:
                         plan.actions.append(Action("conflict", "sk", qq, {"ltuid": ltuid, "gscore": digest(gsk), "miao": digest(msk), "reason": "different_sk_choose_authority", "health": {"gscore": health.get(f"{qq}:{ltuid}:gscore"), "miao": health.get(f"{qq}:{ltuid}:miao")}},))
@@ -151,6 +161,7 @@ def apply_gscore_to_miao(
             try: games = json.loads(row["games"] or "{}") if row else {}
             except (TypeError, ValueError): games = {}
             if not isinstance(games, dict): games = {}
+            original_games = json.loads(json.dumps(games))  # safe normalized copy; never re-parse bad JSON later
             ltuids = [x for x in str(row["ltuids"] or "").split(",") if x] if row else []
             for a in actions:
                 if a.kind == "add_binding":
@@ -169,7 +180,7 @@ def apply_gscore_to_miao(
             if row is None:
                 con.execute("insert into Users(id,type,name,face,ltuids,games,data,createdAt,updatedAt) values(?,?,?,?,?,?,?,?,?)", (qq, "qq", "", "", ",".join(ltuids), json.dumps(games, ensure_ascii=False, separators=(",", ":")), "", now, now))
                 counts["users"] += 1
-            elif games != (json.loads(row["games"] or "{}") if row else {}):
+            elif games != original_games:
                 con.execute("update Users set games=?,updatedAt=? where id=? and type='qq'", (json.dumps(games, ensure_ascii=False, separators=(",", ":")), now, qq))
                 counts["users"] += 1
             for a in actions:
@@ -207,44 +218,59 @@ def apply_gscore_to_miao(
         con.rollback(); raise
     finally: con.close()
 
-    # xiaoyao SK is account-scoped even when its YAML is keyed by one game UID.
+    # xiaoyao stores multiple ltuid sessions in one QQ YAML. Update only the entry owned
+    # by the credential being published; never fan one account's SK out to other entries.
     sk_root = Path(sk_dir)
-    for qq, acc in g_accounts.items():
-        if not any(a.qq == qq and a.target == "miao" and a.kind in MIAO_CRED_ACTIONS for a in relevant):
-            continue
-        cred = next((c for c in acc.credentials.values() if c.semantic().get("stoken") and c.semantic().get("mid")), None)
-        if cred is None:
-            continue
+    for qq in {a.qq for a in relevant if a.kind in MIAO_CRED_ACTIONS}:
+        acc = g_accounts[qq]
         path = sk_root / f"{qq}.yaml"
         old: dict[str, Any] = {}
         if path.is_file():
             try: loaded = yaml.safe_load(path.read_text(encoding="utf-8")); old = loaded if isinstance(loaded, dict) else {}
             except (OSError, yaml.YAMLError): old = {}
-        if not old:
-            hint = next((next(iter(acc.owned[g])) for g in ("zzz", "sr", "gs") if acc.owned[g]), "0")
-            old[hint] = {"uid": hint}
         changed = False
-        sem = cred.semantic()
         for key, entry in list(old.items()):
-            if not isinstance(entry, dict): entry = {}; old[key] = entry
+            if not isinstance(entry, dict): continue
+            owner = str(entry.get("stuid") or entry.get("stuid_v2") or entry.get("account_id") or "")
+            cred = acc.credentials.get(owner)
+            if cred is None:
+                continue  # account not present on GsCore side: preserve untouched
+            sem = cred.semantic()
             target = {"stuid": sem["account_id"], "stoken": sem["stoken"], "ltoken": sem["ltoken"], "mid": sem["mid"], "uid": str(entry.get("uid") or key), "userId": qq, "is_sign": True}
             for k, v in target.items():
                 if v and entry.get(k) != v: entry[k] = v; changed = True
-        if changed or not path.is_file():
+        # Create entries only for published credentials not already represented.
+        owners = {str(e.get("stuid") or e.get("stuid_v2") or e.get("account_id") or "") for e in old.values() if isinstance(e, dict)}
+        for action in relevant:
+            if action.qq != qq or action.kind not in MIAO_CRED_ACTIONS: continue
+            lt = str(action.detail["ltuid"]); cred = acc.credentials.get(lt); sem = cred.semantic() if cred else {}
+            if not cred or lt in owners or not (sem.get("stoken") and sem.get("mid")): continue
+            hint = next((uid for g in ("zzz", "sr", "gs") for uid in sorted(acc.owned[g]) if uid not in old), "")
+            if not hint:
+                continue  # ambiguous ownership is not guessed into an existing YAML
+            old[hint] = {"stuid": sem["account_id"], "stoken": sem["stoken"], "ltoken": sem["ltoken"], "mid": sem["mid"], "uid": hint, "userId": qq, "is_sign": True}; changed = True
+        if changed:
             _atomic_yaml(path, old); counts["sk_files"] += 1
     return counts
 
 
 def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, Account], gs_db: str | Path, bot_id: str, plan: SyncPlan) -> dict[str, int]:
     """Publish Miao's SK root to GsCore; CK comes from that same session and can be refreshed later."""
-    counts = {"users": 0, "bindings": 0, "credentials": 0}
+    counts = {"users": 0, "bindings": 0, "credentials": 0, "primary": 0}
     wanted_bind = [a for a in plan.actions if a.target == "gscore" and a.kind == "add_binding"]
     wanted_cred = [a for a in plan.actions if a.target == "gscore" and a.kind in GSCORE_CRED_ACTIONS]
-    if not wanted_bind and not wanted_cred:
+    wanted_primary = [a for a in plan.actions if a.target == "gscore" and a.kind == "set_primary"]
+    if not wanted_bind and not wanted_cred and not wanted_primary:
         return counts
     con = sqlite3.connect(str(gs_db), timeout=10); con.row_factory = sqlite3.Row
     try:
         con.execute("begin immediate")
+        for a in wanted_primary:
+            col = "uid" if a.detail["game"] == "gs" else a.detail["game"] + "_uid"
+            if col not in {r[1] for r in con.execute("pragma table_info(gsuser)")}: continue
+            row = con.execute(f"select id,{col} from gsuser where bot_id=? and user_id=? order by id", (bot_id, a.qq)).fetchone()
+            if row is not None and not row[1]:
+                con.execute(f"update gsuser set {col}=? where id=?", (str(a.detail["uid"]), row[0])); counts["primary"] += 1
         for a in wanted_bind:
             # New GsCore users are created atomically by the credential action below,
             # including all of their game bindings and ownership columns.
@@ -263,7 +289,10 @@ def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, A
             if a.qq not in m_accounts: continue
             cred = m_accounts[a.qq].credentials.get(a.detail["ltuid"])
             if not cred: continue
-            row = con.execute("select id,cookie,stoken from gsuser where bot_id=? and user_id=? and (mys_id=? or mys_id is null)", (bot_id, a.qq, a.detail["ltuid"])).fetchone()
+            row = con.execute("select id,cookie,stoken from gsuser where bot_id=? and user_id=? and mys_id=?", (bot_id, a.qq, a.detail["ltuid"])).fetchone()
+            if row is None:
+                candidates = con.execute("select id,cookie,stoken from gsuser where bot_id=? and user_id=? and mys_id is null", (bot_id, a.qq)).fetchall()
+                if len(candidates) == 1: row = candidates[0]  # ambiguity is never resolved by guessing
             if row is None:
                 ma = m_accounts[a.qq]; sem = cred.semantic()
                 if not (sem.get("stoken") and sem.get("cookie_token")): continue
@@ -291,7 +320,7 @@ def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, A
             cookie, stoken = str(row[1] or ""), str(row[2] or "")
             changed = False
             sem = cred.semantic()
-            if (not cookie or a.kind == "publish_sk_to_gscore") and sem.get("cookie_token"): cookie = cred.gscore_cookie(); changed = True
+            if (not cookie or a.kind in {"publish_sk_to_gscore", "refresh_derived_ck_gscore"}) and sem.get("cookie_token"): cookie = cred.gscore_cookie(); changed = True
             if (not stoken or a.kind == "publish_sk_to_gscore") and sem.get("stoken"): stoken = cred.gscore_stoken(); changed = True
             if changed:
                 con.execute("update gsuser set cookie=?,stoken=?,mys_id=coalesce(mys_id,?) where id=?", (cookie, stoken, a.detail["ltuid"], row[0])); counts["credentials"] += 1

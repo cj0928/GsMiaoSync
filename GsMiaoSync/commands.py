@@ -21,7 +21,9 @@ sv = SV("GsMiao互通", pm=6, priority=1)
 
 def _is_master(ev: Event) -> bool:
     try:
-        cfg = json.loads((__import__("pathlib").Path(__file__).resolve().parents[5] / "gsuid_core" / "data" / "config.json").read_text(encoding="utf-8"))
+        root = load_config().get("gsuid_core_dir", "")
+        raw = __import__("pathlib").Path(root) / "data" / "config.json"
+        cfg = json.loads(raw.read_text(encoding="utf-8"))
         return str(ev.user_id) in {str(x) for x in cfg.get("masters", [])}
     except (OSError, ValueError):
         return False
@@ -96,7 +98,7 @@ async def dry_run(bot: Bot, ev: Event):
         await bot.send(f"互通预检失败：{type(exc).__name__}")
 
 
-@sv.on_regex(r"^gs互通同步确认\s+([0-9a-f]{12})$", block=True)
+@sv.on_regex(r"^(?:gs)?互通同步确认\s+([0-9a-f]{12})$", block=True)
 async def apply(bot: Bot, ev: Event):
     if not _is_master(ev):
         await bot.send("仅主人可以应用互通变更。"); return
@@ -106,20 +108,30 @@ async def apply(bot: Bot, ev: Event):
     cfg = load_config(); gate = readiness(cfg)
     if not gate["ready"]:
         await bot.send("互通同步未启动：\n" + "\n".join("• " + r for r in gate["reasons"])); return
+    lock_ctx = sync_lock(cfg); stage = "preflight"; dest = None; m_counts = None; g_counts = None
     try:
-        with sync_lock(cfg):
+        await asyncio.to_thread(lock_ctx.__enter__)
+        try:
             g, m, plan = await _verified_snapshots(cfg)
             safe = plan.safe_dict(); current = plan_id(safe)
             if not plan.changes:
                 await bot.send("预检后数据已经一致，无需写入。"); return
             if provided != current:
                 await bot.send("预检编号已过期：账号数据发生了变化，请重新执行互通预检。"); return
+            stage = "backup"
             dest = await asyncio.to_thread(backup, cfg)
+            stage = "miao_write"
             m_counts = await asyncio.to_thread(apply_gscore_to_miao, g, cfg["miao_db"], cfg["miao_sk_dir"], plan)
+            stage = "gscore_write"
             g_counts = await asyncio.to_thread(apply_miao_to_gscore, g, m, cfg["gscore_db"], cfg["gscore_bot_id"], plan)
             result = {"at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(), "plan_id": current, "backup": dest.name, "counts": {"miao": m_counts, "gscore": g_counts}}
             await asyncio.to_thread(save_json, "last_result.json", result)
             await bot.send(f"互通已应用。Miao 写入：{m_counts}；GsCore 补充：{g_counts}。\n备份：{dest.name}\n请重启两个 bot 使内存缓存重新加载；面板数据请各自刷新，不跨格式覆盖。")
+        finally:
+            await asyncio.to_thread(lock_ctx.__exit__, None, None, None)
     except Exception as exc:
         logger.warning(f"[GsMiaoSync] apply: {type(exc).__name__}: {exc}")
-        await bot.send(f"互通应用失败：{type(exc).__name__}；请检查备份和日志。")
+        if stage == "gscore_write" and m_counts is not None:
+            await bot.send(f"互通部分失败：Miao 已写入 {m_counts}，GsCore 写入失败（{type(exc).__name__}）。请从备份 {dest.name if dest else '未知'} 恢复后再试。")
+        else:
+            await bot.send(f"互通应用失败于 {stage}（{type(exc).__name__}）；备份 {dest.name if dest else '尚未创建'}。")

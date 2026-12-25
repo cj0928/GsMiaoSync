@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import hashlib, json, os, shutil, sqlite3, time
+import hashlib, json, os, shutil, sqlite3, tempfile, time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,6 +79,10 @@ def sync_lock(cfg: dict[str, Any]) -> Iterator[None]:
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY); os.write(fd, str(os.getpid()).encode()); os.close(fd); break
         except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > max(300, float(cfg.get("lock_timeout_sec", 20)) * 15):
+                    lock.unlink(missing_ok=True); continue
+            except OSError: pass
             if time.monotonic() >= deadline: raise TimeoutError("另一个互通任务正在执行")
             time.sleep(0.1)
     try: yield
@@ -111,12 +115,21 @@ def backup(cfg: dict[str, Any]) -> Path:
 
 
 def plan_id(safe_plan: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(safe_plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
+    # Plan IDs bind to executable intent only. Wall-clock metadata/health snapshots change every run.
+    material = {"actions": safe_plan.get("actions", [])}
+    return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
 
 
 def save_json(name: str, value: Any) -> Path:
-    DATA_DIR.mkdir(parents=True, exist_ok=True); path = DATA_DIR / name; tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"); os.replace(tmp, path); return path
+    DATA_DIR.mkdir(parents=True, exist_ok=True); path = DATA_DIR / name
+    fd, tmp = tempfile.mkstemp(prefix=".gsmiao-", suffix=".json", dir=DATA_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(value, fh, ensure_ascii=False, indent=2); fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    return path
 
 
 def load_json(name: str) -> Any:

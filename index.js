@@ -1,30 +1,35 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import plugin from '../../lib/plugins/plugin.js'
 import { classifyError, makeEvent, parseCookie, publishEvent } from './miao-core.js'
 
 const INSTALLED = Symbol.for('gsmiao-sync.miao.hooks.v1')
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
-async function resolveMysContext(e = {}, uid = '') {
+async function resolveMysContext(e = {}, uid = '', game = 'gs') {
   const raw = String(e?.ck || e?.cookie || '')
   let ltuid = parseCookie(raw).ltuid || parseCookie(raw).account_id || ''
   if (!ltuid && e?.user_id) {
     try {
       const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
       const user = await NoteUser.create(e)
-      const mys = user?.getMysUser?.('gs') || Object.values(user?.mysUsers || {}).find(Boolean)
+      const g = ['gs', 'sr', 'zzz'].includes(game) ? game : 'gs'
+      const mys = user?.getMysUser?.(g)
+      const owned = user?.getUidMapList?.(g, 'ck')?.map || {}
+      if (!mys || (uid && !owned[String(uid)])) return { qq: String(e?.user_id || ''), ltuid: '', uid: String(uid || '') }
       ltuid = String(mys?.ltuid || '')
-      if (mys?.hasUid?.(String(uid), 'gs')) uid = String(uid)
     } catch {}
   }
   return { qq: String(e?.user_id || ''), ltuid: String(ltuid || ''), uid: String(uid || '') }
 }
 
-async function emit(ctx, kind, result = 'success', detailCode = '') {
+async function emit(ctx, kind, result = 'success', detailCode = '', nonce = '') {
   try {
     if (!/^[1-9][0-9]{4,14}$/.test(ctx.qq) || !/^[0-9]+$/.test(ctx.ltuid)) return
-    const ev = makeEvent({ kind, qq: ctx.qq, ltuid: ctx.ltuid, uid: ctx.uid, result, detailCode, nonce: `${Date.now()}:${Math.random()}` })
-    publishEvent(ev, process.cwd())
+    const ev = makeEvent({ kind, qq: ctx.qq, ltuid: ctx.ltuid, uid: ctx.uid, result, detailCode, nonce: nonce || `${Date.now()}:${Math.random()}` })
+    publishEvent(ev, ROOT)
   } catch { /* event failure must never break native bot behavior */ }
 }
 
@@ -43,7 +48,22 @@ export async function installNativeHooks() {
         const hasSkYaml = qq && fs.existsSync(path.join(process.cwd(), 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${qq}.yaml`))
         if (hasSkYaml && ck) {
           const fields = parseCookie(ck); const ltuid = fields.ltuid || fields.account_id || ''
-          if (ltuid) await emit({ qq, ltuid, uid: String(this?.e?.uid || '') }, 'mys_login_success')
+          let saved = false
+          try {
+            const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
+            const user = await NoteUser.create({ user_id: qq, isPrivate: true })
+            const mys = Object.values(user?.mysUsers || {}).find(m => String(m?.ltuid) === String(ltuid) && m?.ck)
+            if (mys) {
+              const stored = parseCookie(mys.ck)
+              const rawToken = fields.cookie_token_v2 || fields.cookie_token || ''
+              const storedToken = stored.cookie_token_v2 || stored.cookie_token || ''
+              saved = Boolean(rawToken && rawToken === storedToken)
+            }
+          } catch {}
+          if (ltuid && saved) {
+            const nonce = crypto.createHash('sha256').update(ck).digest('hex').slice(0, 24)
+            await emit({ qq, ltuid, uid: String(this?.e?.uid || '') }, 'mys_login_success', 'success', '', nonce)
+          }
         }
         return ret
       }
@@ -58,14 +78,14 @@ export async function installNativeHooks() {
         try {
           const ret = await originalRefresh.apply(this, args)
           if (ret) {
-            const ctx = await resolveMysContext(this?.e, this?.uid)
-            await emit(ctx, 'panel_refresh_success')
+            const ctx = await resolveMysContext(this?.e, this?.uid, this?.game || 'gs')
+            await emit(ctx, 'panel_refresh_success', 'success', '', `${ctx.qq}:${ctx.ltuid}:${ctx.uid}:${Math.floor(Date.now() / 60000)}`)
           }
           return ret
         } catch (err) {
           const result = classifyError(err)
           if (result === 'auth_failed') {
-            const ctx = await resolveMysContext(this?.e, this?.uid)
+            const ctx = await resolveMysContext(this?.e, this?.uid, this?.game || 'gs')
             await emit(ctx, 'panel_refresh_auth_failed', result, String(err?.message || '').slice(0, 80))
           }
           throw err
@@ -90,7 +110,8 @@ export class GsMiaoSyncMiao extends plugin {
   }
 
   async status() {
-    const dir = path.join(process.cwd(), 'data', 'gsmiao-sync', 'events')
+    if (!this.e?.isMaster) return this.reply('仅主人可以查看 GsMiaoSync 状态。')
+    const dir = path.join(ROOT, 'data', 'gsmiao-sync', 'events')
     let count = 0
     try { count = fs.readdirSync(dir).filter(x => x.endsWith('.json')).length } catch {}
     await this.reply(`GsMiaoSync Miao 伴随端已加载；待处理事件 ${count} 条。`)
