@@ -39,7 +39,7 @@ class SyncPlan:
 
     @property
     def changes(self) -> bool:
-        return any(a.kind not in {"conflict", "warning", "panel_refresh_required"} for a in self.actions)
+        return any(a.kind not in {"conflict", "warning", "skip", "panel_refresh_required"} for a in self.actions)
 
     def safe_dict(self) -> dict[str, Any]:
         return {"generated_at": self.generated_at, "warnings": self.warnings, "actions": [vars(a) for a in self.actions]}
@@ -65,22 +65,25 @@ def build_plan(g: dict[str, Account], m: dict[str, Account], miao_warnings: list
             ma = Account("miao", qq)  # plan the rest of the missing side symmetrically
         elif ma and not ga:
             if not any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values()):
-                plan.actions.append(Action("conflict", "gscore", qq, {"reason": "gscore_user_missing_without_credential"}))
+                plan.actions.append(Action("skip", "gscore", qq, {"reason": "miao_user_without_complete_credential"}))
                 continue
             plan.actions.append(Action("create_gscore_user", "gscore", qq))
             ga = Account("gscore", qq, "")
         for game in GAMES:
-            gb, mb = ga.binds[game], ma.binds[game]
+            gb, mb = ga.binds[game] | ga.owned[game], ma.binds[game] | ma.owned[game]
+            bind_games = getattr(g, "supported_bind_games", set(GAMES))
+            primary_games = getattr(g, "supported_primary_games", set(GAMES))
             for uid in sorted(gb - mb):
                 plan.actions.append(Action("add_binding", "miao", qq, {"game": game, "uid": uid}))
-            for uid in sorted(mb - gb):
-                plan.actions.append(Action("add_binding", "gscore", qq, {"game": game, "uid": uid}))
+            if game in bind_games:
+                for uid in sorted(mb - gb):
+                    plan.actions.append(Action("add_binding", "gscore", qq, {"game": game, "uid": uid}))
             gp, mp = ga.primary.get(game, ""), ma.primary.get(game, "")
             if gp and mp and gp != mp:
                 plan.actions.append(Action("conflict", "primary_uid", qq, {"game": game, "gscore": gp, "miao": mp, "reason": "different_primary_uid_kept_unchanged"}))
-            elif gp and not mp:
+            elif gp and not mp and game in primary_games:
                 plan.actions.append(Action("set_primary", "miao", qq, {"game": game, "uid": gp}))
-            elif mp and not gp and (ga.credentials or any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values())):
+            elif mp and not gp and game in primary_games and (ga.credentials or any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values())):
                 owners = [lt for lt, per in ma.owned_by_credential.items() if mp in per.get(game, set())]
                 if len(owners) == 1:
                     plan.actions.append(Action("set_primary", "gscore", qq, {"game": game, "uid": mp, "ltuid": owners[0]}))

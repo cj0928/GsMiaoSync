@@ -51,7 +51,7 @@ async def _verified_snapshots(cfg: dict[str, Any]):
 def _summary(g: dict, m: dict, plan) -> str:
     ac = Counter(a.kind for a in plan.actions)
     return (f"GsCore 用户 {len(g)}，Miao 用户 {len(m)}；\n"
-            f"待处理：绑定 {ac['add_binding']}，凭据 {sum(v for k,v in ac.items() if 'credential' in k or k.startswith('publish_sk_') or k.startswith('refresh_derived_ck_'))}，冲突 {ac['conflict']}，警告 {len(plan.warnings)}。")
+            f"待处理：绑定 {ac['add_binding']}，凭据 {sum(v for k,v in ac.items() if 'credential' in k or k.startswith('publish_sk_') or k.startswith('refresh_derived_ck_'))}，冲突 {ac['conflict']}，跳过 {ac['skip']}，警告 {len(plan.warnings)}。")
 
 
 @sv.on_fullmatch(("互通状态", "gs互通状态"), block=True)

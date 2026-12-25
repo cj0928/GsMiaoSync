@@ -112,3 +112,11 @@ class Account:
     owned: dict[str, set[str]] = field(default_factory=lambda: {g: set() for g in GAMES})
     owned_by_credential: dict[str, dict[str, set[str]]] = field(default_factory=dict)
     credentials: dict[str, Credential] = field(default_factory=dict)
+
+
+class Snapshot(dict):
+    """Account map plus schema capabilities discovered from the target database."""
+    def __init__(self, *args: Any, bind_games: set[str] | None = None, primary_games: set[str] | None = None, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.supported_bind_games = set(GAMES if bind_games is None else bind_games)
+        self.supported_primary_games = set(GAMES if primary_games is None else primary_games)

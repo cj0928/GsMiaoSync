@@ -83,7 +83,19 @@ class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             m.execute("insert into Users values('123456789','qq','','','42','{\"gs\":{\"uid\":\"100000001\",\"data\":{}}}','','','')")
             m.execute("insert into MysUsers values(42,'mys',?,'d','{}','','')",("ltuid=42;cookie_token_v2=v2_c;account_mid_v2=mid",)); m.commit(); m.close()
             plan=build_plan(GsCoreAdapter(gp).snapshot(),MiaoAdapter(mp,sk).snapshot())
-            self.assertFalse(any(a.kind in {"create_gscore_user","add_binding","set_primary","create_gscore_credential"} for a in plan.actions)); self.assertTrue(any(a.kind=="conflict" for a in plan.actions))
+            self.assertFalse(any(a.kind in {"create_gscore_user","add_binding","set_primary","create_gscore_credential"} for a in plan.actions)); self.assertTrue(any(a.kind=="skip" for a in plan.actions)); self.assertFalse(plan.changes)
+
+    def test_unsupported_target_columns_and_owned_bindings_do_not_create_ghost_actions(self):
+        from GsMiaoSync.canonical import Account, Snapshot
+        g=Snapshot(bind_games={"gs","sr","zzz"},primary_games={"gs","sr","zzz"})
+        m=Snapshot()
+        ga=Account("gscore","123456789"); ga.owned["gs"]={"100000001"}
+        ma=Account("miao","123456789"); ma.binds["gs"]={"100000001"}; ma.owned["bbb"]={"500000001"}; ma.binds["bbb"]={"500000001"}; ma.primary["bbb"]="500000001"
+        g["123456789"]=ga; m["123456789"]=ma
+        plan=build_plan(g,m)
+        self.assertFalse(any(a.kind=="add_binding" and a.detail.get("uid") in ("100000001","500000001") for a in plan.actions))
+        self.assertFalse(any(a.kind=="set_primary" and a.detail.get("game")=="bbb" for a in plan.actions))
+        self.assertFalse(plan.changes)
 
     async def test_miao_login_event_creates_gscore_and_is_archived(self):
         with tempfile.TemporaryDirectory() as td:

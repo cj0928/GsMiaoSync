@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from .canonical import GAMES, Account, Credential, parse_cookie, pick
+from .canonical import GAMES, Account, Credential, Snapshot, parse_cookie, pick
 
 QQ_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 
@@ -48,11 +48,15 @@ class GsCoreAdapter:
         self.bot_id = bot_id
 
     def snapshot(self) -> dict[str, Account]:
-        accounts: dict[str, Account] = {}
+        accounts: dict[str, Account] = Snapshot()
         with _connect_ro(self.path) as con:
             for table in ("gsuser", "gsbind"):
                 if not _table_exists(con, table):
                     raise ValueError(f"GsCore 数据库缺少 {table} 表")
+            bind_cols = {r[1] for r in con.execute("pragma table_info(gsbind)")}
+            user_cols = {r[1] for r in con.execute("pragma table_info(gsuser)")}
+            accounts.supported_bind_games = {g for g in GAMES if ("uid" if g == "gs" else g + "_uid") in bind_cols}
+            accounts.supported_primary_games = {g for g in GAMES if ("uid" if g == "gs" else g + "_uid") in user_cols}
             for row in con.execute("select * from gsuser where bot_id=?", (self.bot_id,)):
                 qq = str(row["user_id"] or "")
                 if not QQ_RE.fullmatch(qq):
@@ -138,7 +142,7 @@ class MiaoAdapter:
         return by_account
 
     def snapshot(self) -> dict[str, Account]:
-        accounts: dict[str, Account] = {}
+        accounts: dict[str, Account] = Snapshot()
         with _connect_ro(self.path) as con:
             for table in ("Users", "MysUsers"):
                 if not _table_exists(con, table):
