@@ -81,7 +81,9 @@ def build_plan(g: dict[str, Account], m: dict[str, Account], miao_warnings: list
             elif gp and not mp:
                 plan.actions.append(Action("set_primary", "miao", qq, {"game": game, "uid": gp}))
             elif mp and not gp and (ga.credentials or any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values())):
-                plan.actions.append(Action("set_primary", "gscore", qq, {"game": game, "uid": mp}))
+                owners = [lt for lt, per in ma.owned_by_credential.items() if mp in per.get(game, set())]
+                if len(owners) == 1:
+                    plan.actions.append(Action("set_primary", "gscore", qq, {"game": game, "uid": mp, "ltuid": owners[0]}))
         for ltuid in sorted(set(ga.credentials) | set(ma.credentials)):
             gc, mc = ga.credentials.get(ltuid), ma.credentials.get(ltuid)
             if gc and not mc:
@@ -271,9 +273,11 @@ def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, A
     try:
         con.execute("begin immediate")
         for a in wanted_primary:
+            owner = str(a.detail.get("ltuid") or "")
+            if not owner: continue  # ownership ambiguous: never guess a gsuser row
             col = "uid" if a.detail["game"] == "gs" else a.detail["game"] + "_uid"
             if col not in {r[1] for r in con.execute("pragma table_info(gsuser)")}: continue
-            row = con.execute(f"select id,{col} from gsuser where bot_id=? and user_id=? order by id", (bot_id, a.qq)).fetchone()
+            row = con.execute(f"select id,{col} from gsuser where bot_id=? and user_id=? and mys_id=? order by id", (bot_id, a.qq, owner)).fetchone()
             if row is not None and not row[1]:
                 con.execute(f"update gsuser set {col}=? where id=?", (str(a.detail["uid"]), row[0])); counts["primary"] += 1
         for a in wanted_bind:

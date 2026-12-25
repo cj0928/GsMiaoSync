@@ -60,6 +60,11 @@ class EventLedger:
         save_json("event_ledger.json", self.items)
         return True
 
+    def contains(self, event_id: str) -> bool:
+        now = time.time()
+        self.items = {k: v for k, v in self.items.items() if now - v <= self.ttl_sec}
+        return event_id in self.items
+
 
 Validator = Callable[[object], Awaitable[bool | None]]
 

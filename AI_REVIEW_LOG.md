@@ -112,3 +112,17 @@ Miao 原生登录/面板刷新结束
 本轮验证：Python 18 项通过；Miao 端正式 Node 测试共 7 项（miao-core 4 + miao-inbox 3）通过。
 
 仍需实机复核：`applyNativeDirective` 对隔离真实 Miao DB 的 `MysUser` 原生写入；GsCore hook 真实登录/刷新出口；长期运行消费者日志。
+
+## 第四轮审查修复
+
+- 面板 hook 保留原异常对象并原样 `raise`，事件 detail 携带原错误摘要，不再改成泛化 RuntimeError。
+- 登录 hook 同时合并 uid/sr_uid/zzz_uid，按凭据私有 owned 集合匹配；兼容位置 dict、insert_data 位置参数和关键字 `by=`。
+- 登录事件要求 CookieToken+Stoken 都存在，nonce 包含两者摘要。
+- Miao 登录 hook 解析纯 v2 的 ltuid_v2/account_id_v2。
+- set_primary 写入仅更新归属 ltuid 明确且匹配的 gsuser 行，归属不明确跳过。
+- GsCore hooks 安装改为同步直接执行；后台循环仍幂等重试面板模块加载。
+- 备份源 SQLite 以 mode=ro URI 打开；EventLedger 增加 contains() 先清理过期项。
+- 消费者集成测试把 DATA_DIR patch 到临时目录，不污染运行数据。
+- 新增 test_gscore_hooks.py 三项 mock 测试：位置/关键字 by、sr_uid 精确归属、原异常不被篡改。
+
+第四轮验证：Python 21 项通过；Miao 正式 Node 7 项通过。`applyNativeDirective` 隔离真库实测仍是上线前唯一主要验证项。

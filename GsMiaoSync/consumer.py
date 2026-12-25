@@ -97,7 +97,7 @@ async def _process_once_unlocked(cfg: dict[str, Any] | None = None, *, validator
             raw = json.loads(processing.read_text(encoding="utf-8")); ev = event_from_dict(raw)
             g = await asyncio.to_thread(GsCoreAdapter(cfg["gscore_db"], cfg["gscore_bot_id"]).snapshot)
             ma = MiaoAdapter(cfg["miao_db"], cfg["miao_sk_dir"]); m = await asyncio.to_thread(ma.snapshot)
-            if ev.event_id in ledger.items:
+            if ledger.contains(ev.event_id):
                 counts["noop"] += 1; _archive(root, "processed", processing, {"event_id": ev.event_id, "kind": ev.kind, "outcome": "duplicate"}); continue
             plan = await plan_for_event(ev, g, m, validator)
             gs_actions = [a for a in plan.actions if a.target == "gscore" and a.kind in {"create_gscore_user", "add_binding", "set_primary", "create_gscore_credential", "publish_sk_to_gscore", "refresh_derived_ck_gscore"}]

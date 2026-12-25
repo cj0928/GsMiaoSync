@@ -41,7 +41,8 @@ function startInboxWatcher() {
 
 async function resolveMysContext(e = {}, uid = '', game = 'gs') {
   const raw = String(e?.ck || e?.cookie || '')
-  let ltuid = parseCookie(raw).ltuid || parseCookie(raw).account_id || ''
+  const rawFields = parseCookie(raw)
+  let ltuid = rawFields.ltuid || rawFields.account_id || rawFields.ltuid_v2 || rawFields.account_id_v2 || ''
   if (!ltuid && e?.user_id) {
     try {
       const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
@@ -77,7 +78,7 @@ export async function installNativeHooks() {
         const ck = String(this?.e?.ck || this?.ck || '')
         const hasSkYaml = qq && fs.existsSync(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${qq}.yaml`))
         if (hasSkYaml && ck) {
-          const fields = parseCookie(ck); const ltuid = fields.ltuid || fields.account_id || ''
+          const fields = parseCookie(ck); const ltuid = fields.ltuid || fields.account_id || fields.ltuid_v2 || fields.account_id_v2 || ''
           let saved = false
           try {
             const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default

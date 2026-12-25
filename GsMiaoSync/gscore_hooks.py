@@ -43,14 +43,15 @@ def _snapshot_sync() -> tuple[dict[str, Any], dict[str, Any]]:
 
 async def _accounts_for_credential(by: dict[str, Any]) -> list[Any]:
     cfg, snap = await asyncio.to_thread(_snapshot_sync)
-    wanted_uid, wanted_mys, wanted_qq = str(by.get("uid") or ""), str(by.get("mys_id") or ""), str(by.get("user_id") or "")
+    wanted_uids = {str(by[k]) for k in ("uid", "sr_uid", "zzz_uid") if by.get(k)}
+    wanted_mys, wanted_qq = str(by.get("mys_id") or ""), str(by.get("user_id") or "")
     out = []
     for acc in snap.values():
         if wanted_qq and acc.qq != wanted_qq: continue
         for cred in acc.credentials.values():
             owned = acc.owned_by_credential.get(cred.ltuid, {})
             if wanted_mys: matched = cred.ltuid == wanted_mys
-            elif wanted_uid: matched = any(wanted_uid in owned.get(game, set()) for game in owned)
+            elif wanted_uids: matched = any(uid in owned.get(game, set()) for uid in wanted_uids for game in owned)
             elif wanted_qq: matched = len(acc.credentials) == 1
             else: matched = False
             if matched: out.append((acc, cred))
@@ -64,6 +65,14 @@ async def _accounts_owning_uid(uid: str) -> list[Any]:
         for cred in acc.credentials.values():
             if uid in acc.owned_by_credential.get(cred.ltuid, {}).get("gs", set()): out.append((acc, cred))
     return out
+
+
+def _by_from_call(args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> dict[str, Any]:
+    by = dict(args[0]) if args and isinstance(args[0], dict) else {}
+    if isinstance(kwargs.get("by"), dict): by.update(kwargs["by"])
+    if method_name == "insert_data" and args and not isinstance(args[0], dict): by["user_id"] = args[0]
+    by.update({k: kwargs[k] for k in ("user_id", "mys_id", "uid", "sr_uid", "zzz_uid") if k in kwargs})
+    return by
 
 
 def _install_login_hooks() -> bool:
@@ -81,9 +90,7 @@ def _install_login_hooks() -> bool:
             touched = "cookie" in kwargs or "stoken" in kwargs or __name == "insert_data"
             if ret in (0, None) and touched:
                 try:
-                    by = dict(args[0]) if args and isinstance(args[0], dict) else {}
-                    if __name == "insert_data" and args and not isinstance(args[0], dict): by["user_id"] = args[0]
-                    by.update({k: kwargs[k] for k in ("user_id", "mys_id", "uid", "sr_uid", "zzz_uid") if k in kwargs})
+                    by = _by_from_call(args, kwargs, __name)
                     for acc, cred in await _accounts_for_credential(by):
                         fp = cred.fingerprint(); sem = cred.semantic()
                         if fp.get("stoken") and fp.get("cookie_token"):
@@ -102,17 +109,18 @@ def _install_panel_hook() -> bool:
     setattr(mod, _PANEL_MARK, True)
 
     async def wrapped(uid: str, *args: Any, **kwargs: Any) -> Any:
+        caught: BaseException | None = None
         try:
             ret = await original(uid, *args, **kwargs)
             result = "auth_failed" if isinstance(ret, str) and classify_refresh_error(ret) == "auth_failed" else ("success" if isinstance(ret, list) else "other_failed")
         except Exception as exc:
             if classify_refresh_error(exc) != "auth_failed": raise
-            result = "auth_failed"; ret = None
+            caught = exc; result = "auth_failed"; ret = None
         if result in {"success", "auth_failed"}:
             kind = "panel_refresh_success" if result == "success" else "panel_refresh_auth_failed"
             for acc, cred in await _accounts_owning_uid(uid):
-                fp = cred.fingerprint(); await _emit(kind, acc.qq, cred.ltuid, uid, result=result, nonce=f"{fp.get('cookie_token','')}:{fp.get('stoken','')}:{int(time.time()//60)}")
-        if ret is None and result == "auth_failed": raise RuntimeError("authentication_failed")
+                fp = cred.fingerprint(); await _emit(kind, acc.qq, cred.ltuid, uid, result=result, nonce=f"{fp.get('cookie_token','')}:{fp.get('stoken','')}:{int(time.time()//60)}", detail=str(caught or ""))
+        if caught is not None: raise caught
         return ret
 
     # Patch module attribute and callers that already imported the original function object.
@@ -129,5 +137,4 @@ async def install_gscore_hooks() -> bool:
 
 
 def start_gscore_hooks() -> None:
-    try: asyncio.get_running_loop().create_task(install_gscore_hooks(), name="GsMiaoSync-gscore-hooks")
-    except RuntimeError: pass
+    _install_login_hooks(); _install_panel_hook()

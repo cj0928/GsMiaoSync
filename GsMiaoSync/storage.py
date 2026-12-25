@@ -94,7 +94,7 @@ def sync_lock(cfg: dict[str, Any]) -> Iterator[None]:
 
 
 def _sqlite_copy(src: Path, dst: Path) -> None:
-    with closing(sqlite3.connect(str(src), timeout=10)) as source, closing(sqlite3.connect(str(dst))) as target:
+    with closing(sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True, timeout=10)) as source, closing(sqlite3.connect(str(dst))) as target:
         source.backup(target)
 
 

@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -97,7 +98,9 @@ class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             eid=uuid.uuid4().hex
             ev={"event_id":eid,"kind":"mys_login_success","source":"miao","qq":"123456789","ltuid":"42","uid":"100000001","result":"success","at":0,"detail_code":""}; (evdir/(eid+".json")).write_text(json.dumps(ev),encoding="utf-8")
             cfg={"enabled":True,"gsuid_core_dir":str(t/"gs"),"miao_yunzai_dir":str(t/"miao"),"gscore_db":str(gp),"miao_db":str(mp),"xiaoyao_dir":str(xy),"miao_sk_dir":str(sk),"gscore_bot_id":"onebot","event_max_attempts":3}
-            counts=await process_once(cfg); self.assertEqual(counts["processed"],1); self.assertEqual(list(evdir.glob("*.json")),[])
+            with mock.patch("GsMiaoSync.storage.DATA_DIR", t/"runtime"):
+                counts=await process_once(cfg)
+            self.assertEqual(counts["processed"],1); self.assertEqual(list(evdir.glob("*.json")),[])
             snap=GsCoreAdapter(gp).snapshot(); self.assertIn("123456789",snap); self.assertEqual(snap["123456789"].primary["gs"],"100000001")
             self.assertTrue(any((evdir/"processed").iterdir()))
 
@@ -107,7 +110,9 @@ class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             xy=t/"miao/plugins/xiaoyao-cvs-plugin"; (xy/"apps").mkdir(parents=True); (xy/"index.js").write_text("",encoding="utf-8"); sk=xy/"data/yaml"; sk.mkdir(parents=True)
             evdir=t/"miao/data/gsmiao-sync/events"; evdir.mkdir(parents=True); (evdir/"bad.json").write_text("{not-json",encoding="utf-8")
             cfg={"enabled":True,"gsuid_core_dir":str(t/"gs"),"miao_yunzai_dir":str(t/"miao"),"gscore_db":str(gp),"miao_db":str(mp),"xiaoyao_dir":str(xy),"miao_sk_dir":str(sk),"gscore_bot_id":"onebot","event_max_attempts":3}
-            c=await process_once(cfg); self.assertEqual(c["retried"],1); self.assertTrue((evdir/"bad.retry1.json").exists()); self.assertFalse(any((evdir/"processed").glob("*")))
+            with mock.patch("GsMiaoSync.storage.DATA_DIR", t/"runtime"):
+                c=await process_once(cfg)
+            self.assertEqual(c["retried"],1); self.assertTrue((evdir/"bad.retry1.json").exists()); self.assertFalse(any((evdir/"processed").glob("*")))
 
 
 if __name__ == "__main__": unittest.main()
