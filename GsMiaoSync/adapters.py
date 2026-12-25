@@ -12,6 +12,7 @@ import yaml
 from .canonical import GAMES, Account, Credential, Snapshot, parse_cookie, pick
 
 QQ_RE = re.compile(r"^[1-9][0-9]{4,14}$")
+INVALID_CREDENTIAL_STATUSES = {"error", "invalid", "expired", "failed"}
 
 
 class _ClosingConnection(sqlite3.Connection):
@@ -62,6 +63,10 @@ class GsCoreAdapter:
                 if not QQ_RE.fullmatch(qq):
                     continue
                 d = dict(row)
+                status = str(d.get("status") or "").strip().lower()
+                if status in INVALID_CREDENTIAL_STATUSES:
+                    # Never republish records GsCore already marked invalid (historical stale rows included).
+                    continue
                 acc = accounts.setdefault(qq, Account("gscore", qq, self.bot_id))
                 ck = parse_cookie(d.get("cookie"))
                 sk = parse_cookie(d.get("stoken"))
