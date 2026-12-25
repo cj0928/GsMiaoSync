@@ -1,0 +1,184 @@
+"""Read-only adapters. They never log raw credential columns."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .canonical import GAMES, Account, Credential, parse_cookie
+
+QQ_RE = re.compile(r"^[1-9][0-9]{4,14}$")
+
+
+class _ClosingConnection(sqlite3.Connection):
+    """sqlite3.Connection's context manager commits but does not close on Windows."""
+
+    def __exit__(self, exc_type, exc, tb):  # type: ignore[no-untyped-def]
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
+def _connect_ro(path: Path) -> sqlite3.Connection:
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5, factory=_ClosingConnection)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _table_exists(con: sqlite3.Connection, name: str) -> bool:
+    return con.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone() is not None
+
+
+def _split_uids(raw: Any) -> set[str]:
+    if raw is None:
+        return set()
+    return {x for x in str(raw).split("_") if x.isdigit()}
+
+
+class GsCoreAdapter:
+    def __init__(self, db_path: str | Path, bot_id: str = "onebot"):
+        self.path = Path(db_path)
+        self.bot_id = bot_id
+
+    def snapshot(self) -> dict[str, Account]:
+        accounts: dict[str, Account] = {}
+        with _connect_ro(self.path) as con:
+            for table in ("gsuser", "gsbind"):
+                if not _table_exists(con, table):
+                    raise ValueError(f"GsCore 数据库缺少 {table} 表")
+            for row in con.execute("select * from gsuser where bot_id=?", (self.bot_id,)):
+                qq = str(row["user_id"] or "")
+                if not QQ_RE.fullmatch(qq):
+                    continue
+                d = dict(row)
+                acc = accounts.setdefault(qq, Account("gscore", qq, self.bot_id))
+                ck = parse_cookie(d.get("cookie"))
+                sk = parse_cookie(d.get("stoken"))
+                cred_hint = str(d.get("mys_id") or "").strip()
+                ltuid = cred_hint if cred_hint.isdigit() else (ck.get("ltuid") or sk.get("stuid") or "")
+                if ltuid and (ck or sk):
+                    acc.credentials[ltuid] = Credential(ltuid, "mys", ck, sk, str(d.get("device_id") or ""))
+                for game in GAMES:
+                    value = str(d.get(game + "_uid") or "").strip()
+                    if value.isdigit():
+                        acc.primary[game] = value
+                        acc.owned[game].add(value)
+            primary_seen: dict[tuple[str, str], str] = {}
+            for row in con.execute("select * from gsbind where bot_id=?", (self.bot_id,)):
+                qq = str(row["user_id"] or "")
+                if qq not in accounts:
+                    continue
+                acc = accounts[qq]
+                for game in GAMES:
+                    column = "uid" if game == "gs" else game + "_uid"
+                    if column not in row.keys():
+                        continue
+                    for uid in _split_uids(row[column]):
+                        acc.binds[game].add(uid)
+                        primary_seen.setdefault((qq, game), uid)  # first is GsCore primary
+            for (qq, game), uid in primary_seen.items():
+                accounts[qq].primary.setdefault(game, uid)
+            if _table_exists(con, "gsuid"):
+                for row in con.execute("select * from gsuid"):
+                    main = str(row["main_uid"] or "")
+                    game = str(row["game_name"] or "gs")
+                    if game not in GAMES:
+                        continue
+                    aliases = {str(row[k]) for k in ("uid_1", "uid_2", "uid_3", "uid_4") if k in row.keys() and row[k]}
+                    for acc in accounts.values():
+                        if main in acc.binds[game]:
+                            acc.owned[game].update(x for x in aliases if x.isdigit())
+        return accounts
+
+
+class MiaoAdapter:
+    def __init__(self, db_path: str | Path, sk_dir: str | Path):
+        self.path = Path(db_path)
+        self.sk_dir = Path(sk_dir)
+        self.warnings: list[str] = []
+
+    def _read_sk(self, qq: str) -> tuple[dict[str, str], str]:
+        path = self.sk_dir / f"{qq}.yaml"
+        if not path.is_file():
+            return {}, ""
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            self.warnings.append(f"Miao SK YAML 无法读取：{qq}（{type(exc).__name__}）")
+            return {}, ""
+        if not isinstance(data, dict):
+            return {}, ""
+        chosen: dict[str, str] = {}
+        raw_stoken = ""
+        for entry in data.values():
+            if not isinstance(entry, dict):
+                continue
+            entry = {str(k): str(v) for k, v in entry.items() if v is not None and str(v) != ""}
+            current = entry.get("stoken_v2") or entry.get("stoken") or ""
+            if not current:
+                continue
+            if raw_stoken and current != raw_stoken:
+                self.warnings.append(f"Miao SK YAML 存在互相冲突的 Stoken，已采用第一条：{qq}")
+                break
+            raw_stoken = current
+            chosen = chosen or entry
+        return chosen, str(next(iter(data.keys()), ""))
+
+    def snapshot(self) -> dict[str, Account]:
+        accounts: dict[str, Account] = {}
+        with _connect_ro(self.path) as con:
+            for table in ("Users", "MysUsers"):
+                if not _table_exists(con, table):
+                    raise ValueError(f"Miao 数据库缺少 {table} 表")
+            for row in con.execute("select * from Users"):
+                qq = str(row["id"] or "")
+                if str(row["type"] or "qq").lower() != "qq" or not QQ_RE.fullmatch(qq):
+                    continue
+                acc = accounts.setdefault(qq, Account("miao", qq))
+                try:
+                    games = json.loads(row["games"] or "{}") or {}
+                except (TypeError, ValueError):
+                    self.warnings.append(f"Miao Users.games JSON 损坏：{qq}")
+                    games = {}
+                for game in GAMES:
+                    gd = games.get(game) if isinstance(games, dict) else None
+                    if not isinstance(gd, dict):
+                        continue
+                    primary = str(gd.get("uid") or "")
+                    if primary.isdigit(): acc.primary[game] = primary
+                    registered = gd.get("data") or {}
+                    if isinstance(registered, dict):
+                        for uid, item in registered.items():
+                            value = str(item.get("uid") if isinstance(item, dict) else uid)
+                            if value.isdigit(): acc.binds[game].add(value)
+                ltuids = [x for x in str(row["ltuids"] or "").split(",") if x.strip().isdigit()]
+                sk, _key_hint = self._read_sk(qq)
+                for ltuid in ltuids:
+                    m = con.execute("select * from MysUsers where ltuid=?", (int(ltuid),)).fetchone()
+                    if m is None:
+                        self.warnings.append(f"Miao 用户引用了不存在的米游社账号：{qq}")
+                        continue
+                    ck = parse_cookie(m["ck"])
+                    sk_for_account = sk if str(sk.get("stuid_v2") or sk.get("stuid") or "") in ("", ltuid) else {}
+                    acc.credentials[ltuid] = Credential(ltuid, str(m["type"] or "mys"), ck, sk_for_account, str(m["device"] or ""))
+                    try:
+                        owned = json.loads(m["uids"] or "{}") or {}
+                    except (TypeError, ValueError):
+                        self.warnings.append(f"Miao MysUsers.uids JSON 损坏：{ltuid}")
+                        owned = {}
+                    if isinstance(owned, dict):
+                        for game in GAMES:
+                            vals = owned.get(game) or []
+                            if isinstance(vals, list):
+                                acc.owned[game].update(str(x) for x in vals if str(x).isdigit())
+                # Miao 的 CK-Uid 绑定包含账号拥有的 UID；注册 UID 只来自 games.data。
+                for game in GAMES:
+                    acc.binds[game].update(acc.owned[game])
+        return accounts

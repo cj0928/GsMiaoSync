@@ -1,0 +1,13 @@
+[project]
+name = "GsMiaoSync"
+version = "0.1.0"
+description = "受控的 GsCore <-> Miao-Yunzai 本地账号数据桥"
+requires-python = ">=3.11,<4.0"
+dependencies = ["pyyaml>=6.0"]
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[tool.gsuid]
+require_plugins = []
