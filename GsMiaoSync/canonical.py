@@ -110,4 +110,5 @@ class Account:
     primary: dict[str, str] = field(default_factory=dict)
     binds: dict[str, set[str]] = field(default_factory=lambda: {g: set() for g in GAMES})
     owned: dict[str, set[str]] = field(default_factory=lambda: {g: set() for g in GAMES})
+    owned_by_credential: dict[str, dict[str, set[str]]] = field(default_factory=dict)
     credentials: dict[str, Credential] = field(default_factory=dict)

@@ -93,7 +93,13 @@ async def plan_for_event(ev: NativeEvent, g: dict[str, Account], m: dict[str, Ac
         health[f"{ev.qq}:{ev.ltuid}:{ev.source}"] = await validator(cred)
         if peer_cred:
             health[f"{ev.qq}:{ev.ltuid}:{peer_name}"] = await validator(peer_cred)
-    return build_plan(g, m, [], health)
+    # A native event authorizes work for exactly one QQ/ltuid, never a library-wide sweep.
+    gs = {ev.qq: g[ev.qq]} if ev.qq in g else {}
+    ms = {ev.qq: m[ev.qq]} if ev.qq in m else {}
+    plan = build_plan(gs, ms, [], health)
+    # Even within one QQ, a credential event authorizes only its ltuid session.
+    plan.actions = [a for a in plan.actions if str(a.detail.get("ltuid", ev.ltuid)) == str(ev.ltuid)]
+    return plan
 
 
 def event_from_dict(raw: dict[str, object]) -> NativeEvent:

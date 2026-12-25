@@ -56,6 +56,7 @@ class IntegrationTests(unittest.TestCase):
             g = gs_db(gp); m = miao_db(mp)
             ck42="ltuid=42;cookie_token_v2=v2_c42;account_mid_v2=m42"
             g.execute("insert into gsuser(bot_id,user_id,cookie,stoken,mys_id,uid,push_switch,sign_switch,sr_sign_switch,zzz_sign_switch,sr_push_switch,zzz_push_switch,bbs_switch,draw_switch) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("onebot","123456789",ck42,"stuid=42;stoken=new42;mid=m42","42","100000001","off","off","off","off","off","off","off","off")); g.commit(); g.close()
+            g=sqlite3.connect(gp); g.execute("insert into gsuser(bot_id,user_id,cookie,stoken,mys_id,uid,push_switch,sign_switch,sr_sign_switch,zzz_sign_switch,sr_push_switch,zzz_push_switch,bbs_switch,draw_switch) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("onebot","123456789","ltuid=99;cookie_token_v2=v2_c99g;account_mid_v2=m99","stuid=99;stoken=new99;mid=m99","99","100000009","off","off","off","off","off","off","off","off")); g.commit(); g.close()
             m.execute("insert into Users values('123456789','qq','','','42,99','{}','','','')")
             m.execute("insert into MysUsers values(42,'mys',?,'d','{}','','')",("ltuid=42;cookie_token_v2=v2_c42;account_mid_v2=m42",)); m.execute("insert into MysUsers values(99,'mys',?,'d','{}','','')",("ltuid=99;cookie_token_v2=v2_c99;account_mid_v2=m99",)); m.commit(); m.close()
             original99={"stuid":"99","stoken":"old99","ltoken":"lt99","mid":"m99","uid":"9","userId":"123456789"}
@@ -66,6 +67,23 @@ class IntegrationTests(unittest.TestCase):
 
 
 class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def test_v2_alias_directive_is_normalized_for_miao(self):
+        from GsMiaoSync.canonical import Account, Credential
+        from GsMiaoSync.consumer import _directive_for
+        from GsMiaoSync.engine import Action
+        cred=Credential("42",ck_fields={"ltuid_v2":"42","cookie_token_v2":"v2_c","account_mid_v2":"mid","ltoken_v2":"v2_l"},sk_fields={"stuid_v2":"42","stoken_v2":"v2_s","mid":"mid"})
+        a=Account("gscore","123456789",credentials={"42":cred}); a.owned_by_credential={"42":{"gs":{"100000001"}}}
+        d=_directive_for(Action("publish_sk_to_miao","miao","123456789",{"ltuid":"42"}),{"123456789":a},"a"*24)
+        self.assertEqual(d["sk_fields"],{"stuid":"42","stoken":"v2_s","ltoken":"v2_l","mid":"mid"}); self.assertEqual(d["uids"],{"gs":["100000001"]})
+
+    def test_miao_ck_without_sk_produces_no_phantom_create_actions(self):
+        with tempfile.TemporaryDirectory() as td:
+            t=Path(td); gp=t/"g.db"; mp=t/"m.db"; sk=t/"yaml"; sk.mkdir(); gs_db(gp).close(); m=miao_db(mp)
+            m.execute("insert into Users values('123456789','qq','','','42','{\"gs\":{\"uid\":\"100000001\",\"data\":{}}}','','','')")
+            m.execute("insert into MysUsers values(42,'mys',?,'d','{}','','')",("ltuid=42;cookie_token_v2=v2_c;account_mid_v2=mid",)); m.commit(); m.close()
+            plan=build_plan(GsCoreAdapter(gp).snapshot(),MiaoAdapter(mp,sk).snapshot())
+            self.assertFalse(any(a.kind in {"create_gscore_user","add_binding","set_primary","create_gscore_credential"} for a in plan.actions)); self.assertTrue(any(a.kind=="conflict" for a in plan.actions))
+
     async def test_miao_login_event_creates_gscore_and_is_archived(self):
         with tempfile.TemporaryDirectory() as td:
             t=Path(td); gp=t/"gs/data/GsData.db"; mp=t/"miao/data/db/data.db"; gp.parent.mkdir(parents=True); mp.parent.mkdir(parents=True)
@@ -75,7 +93,9 @@ class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             xy=t/"miao/plugins/xiaoyao-cvs-plugin"; (xy/"apps").mkdir(parents=True); (xy/"index.js").write_text("",encoding="utf-8"); sk=xy/"data/yaml"; sk.mkdir(parents=True)
             (sk/"123456789.yaml").write_text(yaml.safe_dump({'100000001':{'stuid':'42','stoken':'v2_sk','ltoken':'v2_lt','mid':'mid','uid':'100000001'}}),encoding="utf-8")
             evdir=t/"miao/data/gsmiao-sync/events"; evdir.mkdir(parents=True)
-            ev={"event_id":"a"*24,"kind":"mys_login_success","source":"miao","qq":"123456789","ltuid":"42","uid":"100000001","result":"success","at":0,"detail_code":""}; (evdir/("a"*24+".json")).write_text(json.dumps(ev),encoding="utf-8")
+            import uuid
+            eid=uuid.uuid4().hex
+            ev={"event_id":eid,"kind":"mys_login_success","source":"miao","qq":"123456789","ltuid":"42","uid":"100000001","result":"success","at":0,"detail_code":""}; (evdir/(eid+".json")).write_text(json.dumps(ev),encoding="utf-8")
             cfg={"enabled":True,"gsuid_core_dir":str(t/"gs"),"miao_yunzai_dir":str(t/"miao"),"gscore_db":str(gp),"miao_db":str(mp),"xiaoyao_dir":str(xy),"miao_sk_dir":str(sk),"gscore_bot_id":"onebot","event_max_attempts":3}
             counts=await process_once(cfg); self.assertEqual(counts["processed"],1); self.assertEqual(list(evdir.glob("*.json")),[])
             snap=GsCoreAdapter(gp).snapshot(); self.assertIn("123456789",snap); self.assertEqual(snap["123456789"].primary["gs"],"100000001")

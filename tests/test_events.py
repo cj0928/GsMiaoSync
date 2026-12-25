@@ -11,6 +11,19 @@ def accounts(stoken_g="gsk", stoken_m="msk", m=True):
 
 
 class EventTests(unittest.IsolatedAsyncioTestCase):
+    async def test_event_is_scoped_to_one_qq_and_one_ltuid(self):
+        g, m = accounts()
+        # Same QQ gets a second ltuid conflict; another QQ is also different.
+        g["123456789"].credentials["99"] = Credential("99", ck_fields={"ltuid":"99","cookie_token_v2":"gck"}, sk_fields={"stuid":"99","stoken":"g99","mid":"m"})
+        m["123456789"].credentials["99"] = Credential("99", ck_fields={"ltuid":"99","cookie_token_v2":"mck"}, sk_fields={"stuid":"99","stoken":"m99","mid":"m"})
+        g["987654321"] = Account("gscore", "987654321", credentials={"77":Credential("77", ck_fields={"ltuid":"77","cookie_token_v2":"g"}, sk_fields={"stuid":"77","stoken":"g77","mid":"m"})})
+        m["987654321"] = Account("miao", "987654321", credentials={"77":Credential("77", ck_fields={"ltuid":"77","cookie_token_v2":"m"}, sk_fields={"stuid":"77","stoken":"m77","mid":"m"})})
+        async def valid(c): return True
+        ev = NativeEvent("e"*24, "mys_login_success", "miao", "123456789", "42")
+        plan = await plan_for_event(ev, g, m, valid)
+        self.assertTrue(all(a.qq == "123456789" for a in plan.actions))
+        self.assertFalse(any(a.detail.get("ltuid") not in (None, "42") for a in plan.actions))
+
     async def test_login_creates_missing_peer_without_validating_fresh_side(self):
         g, m = accounts(m=False); called = []
         async def validator(c): called.append(c); return None

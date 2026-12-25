@@ -41,6 +41,10 @@ export async function processInbox(root, applyNative) {
   const dir = path.join(root, 'data', 'gsmiao-sync', 'inbox')
   if (!fs.existsSync(dir)) return { processed: 0, failed: 0 }
   const result = { processed: 0, failed: 0 }
+  for (const staleName of fs.readdirSync(dir).filter(x => x.includes('.processing.'))) {
+    const stale = path.join(dir, staleName), originalName = staleName.split('.processing.')[0], original = path.join(dir, originalName)
+    try { if (Date.now() - fs.statSync(stale).mtimeMs > 300000 && !fs.existsSync(original)) fs.renameSync(stale, original); else if (Date.now() - fs.statSync(stale).mtimeMs > 300000) fs.unlinkSync(stale) } catch {}
+  }
   for (const name of fs.readdirSync(dir).filter(x => x.endsWith('.json'))) {
     const src = path.join(dir, name), work = `${src}.processing.${process.pid}`
     try { fs.renameSync(src, work) } catch { continue }
@@ -48,9 +52,12 @@ export async function processInbox(root, applyNative) {
       const directive = validateDirective(JSON.parse(fs.readFileSync(work, 'utf8')))
       await applyNative(directive)
       fs.unlinkSync(work); result.processed++
-    } catch {
-      const failed = `${work}.failed`
-      try { fs.chmodSync(work, 0o600); fs.renameSync(work, failed) } catch {}
+    } catch (err) {
+      // Never retain plaintext CK/SK in a failed diagnostic. Delete the private handoff immediately.
+      let id = '', qq = '', ltuid = ''
+      try { const d = JSON.parse(fs.readFileSync(work, 'utf8')); id = String(d.directive_id || ''); qq = String(d.qq || ''); ltuid = String(d.ltuid || '') } catch {}
+      const failed = path.join(dir, `${name}.failed.json`)
+      try { fs.writeFileSync(failed, JSON.stringify({ directive_id: id, qq, ltuid, error: String(err?.message || err).slice(0, 80), at: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 }); fs.unlinkSync(work) } catch {}
       result.failed++
     }
   }

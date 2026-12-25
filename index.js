@@ -9,6 +9,7 @@ import { processInbox, updateSkYaml } from './miao-inbox.js'
 const INSTALLED = Symbol.for('gsmiao-sync.miao.hooks.v1')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 let inboxTimer = null
+let inboxRunning = false
 
 async function applyNativeDirective(d) {
   const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
@@ -21,13 +22,18 @@ async function applyNativeDirective(d) {
   for (const [game, uids] of Object.entries(d.uids || {})) for (const uid of uids || []) mys.addUid(uid, game)
   await mys.save()
   await user.addMysUser(mys)
+  try { await mys.initCache?.() } catch {}
   await user.save()
   updateSkYaml(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${d.qq}.yaml`), d)
 }
 
 function startInboxWatcher() {
   if (inboxTimer) return
-  inboxTimer = setInterval(() => { processInbox(ROOT, applyNativeDirective).catch(() => {}) }, 3000)
+  inboxTimer = setInterval(() => {
+    if (inboxRunning) return
+    inboxRunning = true
+    processInbox(ROOT, applyNativeDirective).catch(() => {}).finally(() => { inboxRunning = false })
+  }, 3000)
   inboxTimer.unref?.()
 }
 
@@ -68,7 +74,7 @@ export async function installNativeHooks() {
         const ret = await originalBing.apply(this, args)
         const qq = String(this?.e?.user_id || '')
         const ck = String(this?.e?.ck || this?.ck || '')
-        const hasSkYaml = qq && fs.existsSync(path.join(process.cwd(), 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${qq}.yaml`))
+        const hasSkYaml = qq && fs.existsSync(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${qq}.yaml`))
         if (hasSkYaml && ck) {
           const fields = parseCookie(ck); const ltuid = fields.ltuid || fields.account_id || ''
           let saved = false

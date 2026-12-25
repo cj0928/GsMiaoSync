@@ -22,7 +22,7 @@ async def validate_sk(cred: Any) -> bool | None:
         if isinstance(data, dict) and data.get("cookie_token") and data.get("retcode", 0) == 0:
             return True
         code = data.get("retcode") if isinstance(data, dict) else data
-        if str(code) in {"-100", "-1001", "10001"}:
+        if str(code) == "-100":
             return False
         # 429, captcha 1034, timeouts, maintenance and malformed replies are unknown, never invalid.
         return None

@@ -31,13 +31,13 @@ cd /path/to/Miao-Yunzai/plugins
 git clone https://github.com/cj0928/GsMiaoSync.git
 ```
 
-Miao 加载根目录 `index.js`。伴随端只负责发出 `mys_login_success`、`panel_refresh_success`、`panel_refresh_auth_failed` 事件，不直接改 CK/SK；事件写入 `<Miao主目录>/data/gsmiao-sync/events/`，不含令牌原文。发送 `#gsmiao状态` 可以查看伴随端是否已加载和待处理事件数。
+Miao 加载根目录 `index.js`。伴随端只负责发出 `mys_login_success`、`panel_refresh_success`、`panel_refresh_auth_failed` 事件，不直接改 CK/SK；事件写入 `<Miao主目录>/data/gsmiao-sync/events/`，不含令牌原文。GsCore 侧 `gscore_hooks.py` 也在原生凭据保存和原神角色数据刷新出口发同构事件。发送 `#gsmiao状态` 可以查看 Miao 伴随端是否已加载和待处理事件数。
 
 ## 边界
 
 - 身份键：QQ（仅纯数字 QQ 用户，忽略群聊、缓存别名与平台账号）。
 - 凭据键：`ltuid`（米游社账号），不是游戏 UID。同一账号的 Stoken 是账号级凭据。
-- 绑定：按游戏合并 UID；两边主 UID 不同会报告冲突，默认 GsCore 胜出并在写入时单独判断。
+- 绑定：按游戏合并 UID；两边主 UID 不同只报告冲突并保持原状，不自动选胜出方。
 - 根凭据是 SK（Stoken），CK 是派生缓存。只在一侧存在 SK 时，自动把同一 SK 发布到另一侧；两边 CK 不同不算冲突，各自可用 SK 重新换取。
 - 如果两边此前分别扫码产生了两份不同 SK，绝不拼接两场会话字段，也没有权威端。只有只读健康检查确认“一份有效、另一份失效”时，才把整份有效 SK 发布到失效端；两边都有效、都失效或网络无法确认时都保持原状等待下次检查。
 - SK YAML：xiaoyao 的 `data/yaml/<QQ>.yaml` 可能只以一个游戏 UID 作 key；写入保留原 key 与 region，只更新账号级令牌。
@@ -60,7 +60,7 @@ Miao 加载根目录 `index.js`。伴随端只负责发出 `mys_login_success`�
 5. 文件锁避免并发；计划编号防止预检后数据变化；
 6. 应用后重启两边 bot，重新生成派生面板缓存。
 
-命令（主人）：`互通状态`、`互通预检`、`gs互通同步确认 <12位预检编号>`。
+命令（主人）：`互通状态`、`互通预检`、`互通同步确认 <12位预检编号>`（兼容 `gs` 前缀）。
 
 ## 已知限制
 

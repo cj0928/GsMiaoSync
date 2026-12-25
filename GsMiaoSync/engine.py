@@ -64,7 +64,7 @@ def build_plan(g: dict[str, Account], m: dict[str, Account], miao_warnings: list
             plan.actions.append(Action("create_miao_user", "miao", qq))
             ma = Account("miao", qq)  # plan the rest of the missing side symmetrically
         elif ma and not ga:
-            if not ma.credentials:
+            if not any(c.semantic().get("stoken") and c.semantic().get("cookie_token") for c in ma.credentials.values()):
                 plan.actions.append(Action("conflict", "gscore", qq, {"reason": "gscore_user_missing_without_credential"}))
                 continue
             plan.actions.append(Action("create_gscore_user", "gscore", qq))
@@ -197,9 +197,10 @@ def apply_gscore_to_miao(
                     try: old_uids = json.loads(existing["uids"] or "{}") or {}
                     except (TypeError, ValueError): old_uids = {}
                 if not isinstance(old_uids, dict): old_uids = {}
+                per_cred = acc.owned_by_credential.get(str(ltuid), {})
                 for game in GAMES:
-                    if acc.owned[game]:
-                        old_uids[game] = sorted(set(old_uids.get(game) or []) | acc.owned[game])
+                    if per_cred.get(game):
+                        old_uids[game] = sorted(set(old_uids.get(game) or []) | per_cred[game])
                 uids_json = json.dumps(old_uids, ensure_ascii=False, separators=(",", ":"))
                 cookie = cred.miao_cookie()
                 if existing is None:
@@ -229,9 +230,12 @@ def apply_gscore_to_miao(
             try: loaded = yaml.safe_load(path.read_text(encoding="utf-8")); old = loaded if isinstance(loaded, dict) else {}
             except (OSError, yaml.YAMLError): old = {}
         changed = False
+        allowed_ltuids = {str(a.detail["ltuid"]) for a in relevant if a.qq == qq and a.kind in MIAO_CRED_ACTIONS}
         for key, entry in list(old.items()):
             if not isinstance(entry, dict): continue
             owner = str(entry.get("stuid") or entry.get("stuid_v2") or entry.get("account_id") or "")
+            if owner not in allowed_ltuids:
+                continue  # conflict-protected or not approved in this plan
             cred = acc.credentials.get(owner)
             if cred is None:
                 continue  # account not present on GsCore side: preserve untouched
@@ -245,7 +249,8 @@ def apply_gscore_to_miao(
             if action.qq != qq or action.kind not in MIAO_CRED_ACTIONS: continue
             lt = str(action.detail["ltuid"]); cred = acc.credentials.get(lt); sem = cred.semantic() if cred else {}
             if not cred or lt in owners or not (sem.get("stoken") and sem.get("mid")): continue
-            hint = next((uid for g in ("zzz", "sr", "gs") for uid in sorted(acc.owned[g]) if uid not in old), "")
+            per_cred = acc.owned_by_credential.get(lt, {})
+            hint = next((uid for g in ("zzz", "sr", "gs") for uid in sorted(per_cred.get(g, set())) if uid not in old), "")
             if not hint:
                 continue  # ambiguous ownership is not guessed into an existing YAML
             old[hint] = {"stuid": sem["account_id"], "stoken": sem["stoken"], "ltoken": sem["ltoken"], "mid": sem["mid"], "uid": hint, "userId": qq, "is_sign": True}; changed = True

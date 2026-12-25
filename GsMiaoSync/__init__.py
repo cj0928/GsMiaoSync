@@ -6,5 +6,7 @@ Plugins(name="GsMiao互通", force_prefix=[], allow_empty_prefix=True, alias=["g
 
 from . import commands as commands  # noqa: E402,F401
 from .consumer import start_background_consumer  # noqa: E402
+from .gscore_hooks import start_gscore_hooks  # noqa: E402
 
 start_background_consumer()
+start_gscore_hooks()

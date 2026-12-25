@@ -65,12 +65,14 @@ class GsCoreAdapter:
                 ltuid = cred_hint if cred_hint.isdigit() else (pick(ck, "account_id") or pick(sk, "account_id"))
                 if ltuid and (ck or sk):
                     acc.credentials[ltuid] = Credential(ltuid, "mys", ck, sk, str(d.get("device_id") or ""))
+                    acc.owned_by_credential.setdefault(ltuid, {g: set() for g in GAMES})
                 for game in GAMES:
                     column = "uid" if game == "gs" else game + "_uid"
                     value = str(d.get(column) or "").strip()
                     if value.isdigit():
                         acc.primary[game] = value
                         acc.owned[game].add(value)
+                        if ltuid in acc.owned_by_credential: acc.owned_by_credential[ltuid][game].add(value)
             primary_seen: dict[tuple[str, str], str] = {}
             for row in con.execute("select * from gsbind where bot_id=?", (self.bot_id,)):
                 qq = str(row["user_id"] or "")
@@ -178,10 +180,12 @@ class MiaoAdapter:
                         self.warnings.append(f"Miao MysUsers.uids JSON 损坏：{ltuid}")
                         owned = {}
                     if isinstance(owned, dict):
+                        per_cred = acc.owned_by_credential.setdefault(ltuid, {g: set() for g in GAMES})
                         for game in GAMES:
                             vals = owned.get(game) or []
                             if isinstance(vals, list):
-                                acc.owned[game].update(str(x) for x in vals if str(x).isdigit())
+                                clean = {str(x) for x in vals if str(x).isdigit()}
+                                acc.owned[game].update(clean); per_cred[game].update(clean)
                 # Miao 的 CK-Uid 绑定包含账号拥有的 UID；注册 UID 只来自 games.data。
                 for game in GAMES:
                     acc.binds[game].update(acc.owned[game])
