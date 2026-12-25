@@ -164,7 +164,7 @@ class MiaoAdapter:
                         for uid, item in registered.items():
                             value = str(item.get("uid") if isinstance(item, dict) else uid)
                             if value.isdigit(): acc.binds[game].add(value)
-                ltuids = [x for x in str(row["ltuids"] or "").split(",") if x.strip().isdigit()]
+                ltuids = [x.strip() for x in str(row["ltuids"] or "").split(",") if x.strip().isdigit()]
                 sk_by_account = self._read_sk(qq)
                 for ltuid in ltuids:
                     m = con.execute("select * from MysUsers where ltuid=?", (int(ltuid),)).fetchone()

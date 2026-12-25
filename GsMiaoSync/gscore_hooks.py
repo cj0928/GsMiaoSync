@@ -5,7 +5,7 @@ import asyncio, hashlib, json, os, sys, time, uuid
 from typing import Any
 
 from .adapters import GsCoreAdapter
-from .consumer import event_dir
+from .consumer import event_dir, start_background_consumer
 from .events import classify_refresh_error
 from .storage import load_config, readiness
 
@@ -17,6 +17,7 @@ async def _emit(kind: str, qq: str, ltuid: str, uid: str = "", result: str = "su
     try:
         cfg = load_config()
         if not readiness(cfg)["ready"] or not qq.isdigit() or not ltuid.isdigit(): return
+        start_background_consumer()
         root = event_dir(cfg); root.mkdir(parents=True, exist_ok=True, mode=0o700)
         eid = hashlib.sha256(f"{kind}\0gscore\0{qq}\0{ltuid}\0{nonce}".encode()).hexdigest()[:24]
         target = root / f"{eid}.json"
@@ -119,7 +120,7 @@ def _install_panel_hook() -> bool:
         if result in {"success", "auth_failed"}:
             kind = "panel_refresh_success" if result == "success" else "panel_refresh_auth_failed"
             for acc, cred in await _accounts_owning_uid(uid):
-                fp = cred.fingerprint(); await _emit(kind, acc.qq, cred.ltuid, uid, result=result, nonce=f"{fp.get('cookie_token','')}:{fp.get('stoken','')}:{int(time.time()//60)}", detail=str(caught or ""))
+                fp = cred.fingerprint(); await _emit(kind, acc.qq, cred.ltuid, uid, result=result, nonce=f"{fp.get('cookie_token','')}:{fp.get('stoken','')}:{int(time.time()//60)}", detail=str(caught or (ret if isinstance(ret, str) else "")))
         if caught is not None: raise caught
         return ret
 

@@ -2,7 +2,7 @@
 
 GsCore 与 Miao-Yunzai 的本地账号桥：默认只做预检，写入必须由主人再次确认。
 
-> **当前发布状态**：0.1.0 审查版。账号、绑定、SK、派生 CK 的离线同步核心可用。Miao 登录/面板刷新事件、GsCore 后台消费者、GsCore 自写以及 Miao inbox 原生适配器均已实现；Miao inbox 在线写入和长期后台轮询仍需其他维护者按 `AI_REVIEW_LOG.md` 复核后再用于生产。
+> **当前发布状态**：0.1.0 测试版。账号、绑定、SK、派生 CK 的离线同步核心可用。Miao 与 GsCore 的原生登录/刷新事件、GsCore 后台消费者、GsCore 自写以及 Miao inbox 原生适配器均已实现；生产部署前请按 README 的隔离备份流程验证。
 
 ## 安装
 

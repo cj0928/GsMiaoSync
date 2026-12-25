@@ -278,6 +278,9 @@ def apply_miao_to_gscore(g_accounts: dict[str, Account], m_accounts: dict[str, A
             col = "uid" if a.detail["game"] == "gs" else a.detail["game"] + "_uid"
             if col not in {r[1] for r in con.execute("pragma table_info(gsuser)")}: continue
             row = con.execute(f"select id,{col} from gsuser where bot_id=? and user_id=? and mys_id=? order by id", (bot_id, a.qq, owner)).fetchone()
+            if row is None:
+                candidates = con.execute(f"select id,{col} from gsuser where bot_id=? and user_id=? and mys_id is null order by id", (bot_id, a.qq)).fetchall()
+                if len(candidates) == 1: row = candidates[0]  # unique legacy row without mys_id only
             if row is not None and not row[1]:
                 con.execute(f"update gsuser set {col}=? where id=?", (str(a.detail["uid"]), row[0])); counts["primary"] += 1
         for a in wanted_bind:

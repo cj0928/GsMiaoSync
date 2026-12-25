@@ -66,7 +66,8 @@ export async function processInbox(root, applyNative) {
       try { const d = JSON.parse(fs.readFileSync(work, 'utf8')); id = String(d.directive_id || ''); qq = String(d.qq || ''); ltuid = String(d.ltuid || '') } catch {}
       const failedDir = path.join(dir, 'failed'); fs.mkdirSync(failedDir, { recursive: true, mode: 0o700 })
       const failed = path.join(failedDir, `${name}.failed.json`)
-      try { fs.writeFileSync(failed, JSON.stringify({ directive_id: id, qq, ltuid, error: String(err?.message || err).slice(0, 80), at: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 }); fs.unlinkSync(work) } catch {}
+      try { fs.writeFileSync(failed, JSON.stringify({ directive_id: id, qq, ltuid, error: String(err?.message || err).slice(0, 80), at: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 }) } catch {}
+      finally { try { fs.unlinkSync(work) } catch {} }
       result.failed++
     }
   }
