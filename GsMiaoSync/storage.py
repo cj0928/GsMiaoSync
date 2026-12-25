@@ -18,6 +18,8 @@ DEFAULTS: dict[str, Any] = {
     "gscore_bot_id": "onebot",
     "backup_keep": 8,
     "lock_timeout_sec": 20,
+    "event_poll_sec": 3,
+    "event_max_attempts": 3,
 }
 
 

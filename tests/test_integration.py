@@ -9,6 +9,7 @@ import yaml
 from GsMiaoSync.adapters import GsCoreAdapter, MiaoAdapter
 from GsMiaoSync.engine import apply_gscore_to_miao, build_plan
 from GsMiaoSync.storage import plan_id
+from GsMiaoSync.consumer import process_once
 
 
 def gs_db(path):
@@ -62,6 +63,31 @@ class IntegrationTests(unittest.TestCase):
             gs=GsCoreAdapter(gp).snapshot(); ma=MiaoAdapter(mp,sk); miao=ma.snapshot(); self.assertEqual(ma.warnings,[])
             plan=build_plan(gs,miao,ma.warnings,{"123456789:42:gscore":True,"123456789:42:miao":False}); apply_gscore_to_miao(gs,mp,sk,plan)
             data=yaml.safe_load((sk/"123456789.yaml").read_text(encoding="utf-8")); self.assertEqual(data["1"]["stoken"],"new42"); self.assertEqual(data["9"],original99)
+
+
+class ConsumerIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_miao_login_event_creates_gscore_and_is_archived(self):
+        with tempfile.TemporaryDirectory() as td:
+            t=Path(td); gp=t/"gs/data/GsData.db"; mp=t/"miao/data/db/data.db"; gp.parent.mkdir(parents=True); mp.parent.mkdir(parents=True)
+            gp.write_bytes(b""); g=gs_db(gp); g.close()
+            m=miao_db(mp); m.execute("insert into Users values('123456789','qq','','','42','{}','','','')")
+            m.execute("insert into MysUsers values(42,'mys',?,'d',?,'','')",("ltuid=42;cookie_token_v2=v2_cookie;account_mid_v2=mid",json.dumps({'gs':['100000001']}))); m.commit(); m.close()
+            xy=t/"miao/plugins/xiaoyao-cvs-plugin"; (xy/"apps").mkdir(parents=True); (xy/"index.js").write_text("",encoding="utf-8"); sk=xy/"data/yaml"; sk.mkdir(parents=True)
+            (sk/"123456789.yaml").write_text(yaml.safe_dump({'100000001':{'stuid':'42','stoken':'v2_sk','ltoken':'v2_lt','mid':'mid','uid':'100000001'}}),encoding="utf-8")
+            evdir=t/"miao/data/gsmiao-sync/events"; evdir.mkdir(parents=True)
+            ev={"event_id":"a"*24,"kind":"mys_login_success","source":"miao","qq":"123456789","ltuid":"42","uid":"100000001","result":"success","at":0,"detail_code":""}; (evdir/("a"*24+".json")).write_text(json.dumps(ev),encoding="utf-8")
+            cfg={"enabled":True,"gsuid_core_dir":str(t/"gs"),"miao_yunzai_dir":str(t/"miao"),"gscore_db":str(gp),"miao_db":str(mp),"xiaoyao_dir":str(xy),"miao_sk_dir":str(sk),"gscore_bot_id":"onebot","event_max_attempts":3}
+            counts=await process_once(cfg); self.assertEqual(counts["processed"],1); self.assertEqual(list(evdir.glob("*.json")),[])
+            snap=GsCoreAdapter(gp).snapshot(); self.assertIn("123456789",snap); self.assertEqual(snap["123456789"].primary["gs"],"100000001")
+            self.assertTrue(any((evdir/"processed").iterdir()))
+
+    async def test_malformed_event_goes_to_retry_not_applied(self):
+        with tempfile.TemporaryDirectory() as td:
+            t=Path(td); gp=t/"gs/data/GsData.db"; mp=t/"miao/data/db/data.db"; gp.parent.mkdir(parents=True); mp.parent.mkdir(parents=True); gp.write_bytes(b""); gs_db(gp).close(); miao_db(mp).close()
+            xy=t/"miao/plugins/xiaoyao-cvs-plugin"; (xy/"apps").mkdir(parents=True); (xy/"index.js").write_text("",encoding="utf-8"); sk=xy/"data/yaml"; sk.mkdir(parents=True)
+            evdir=t/"miao/data/gsmiao-sync/events"; evdir.mkdir(parents=True); (evdir/"bad.json").write_text("{not-json",encoding="utf-8")
+            cfg={"enabled":True,"gsuid_core_dir":str(t/"gs"),"miao_yunzai_dir":str(t/"miao"),"gscore_db":str(gp),"miao_db":str(mp),"xiaoyao_dir":str(xy),"miao_sk_dir":str(sk),"gscore_bot_id":"onebot","event_max_attempts":3}
+            c=await process_once(cfg); self.assertEqual(c["retried"],1); self.assertTrue((evdir/"bad.retry1.json").exists()); self.assertFalse(any((evdir/"processed").glob("*")))
 
 
 if __name__ == "__main__": unittest.main()

@@ -1,0 +1,76 @@
+# GsMiaoSync 自动事件链路审查日志
+
+> 状态：待其他 AI / 维护者审查，确认前请保留本文件。
+> 范围：QQ 身份、游戏 UID 绑定、米游社账号、SK 根凭据、派生 CK。面板/背包不在范围内。
+
+## 设计目标与不变量
+
+1. SK 是账号级根凭据，CK 是派生缓存；不能把两次扫码的字段拼成一份。
+2. 两边 SK 相同即可用；不同非空 SK 只有“明确一个有效、另一个明确失效”时才替换。两边都有效、任一未知、网络/限流/验证码异常都不写。
+3. 每个进程只写自己的原生数据库。GsCore 不直接写运行中的 Miao SQLite，Miao 也不直接写 GsCore SQLite。
+4. Miao 登录/刷新事件只含 QQ、ltuid、UID、结果和摘要，不含 CK/SK。
+5. GsCore→Miao 的修复需要把整份凭据交给 Miao 原生适配器，因此本地 inbox 指令文件暂时含原始凭据，必须 0600、原子创建、成功后立刻删除。
+6. 没有权威端配置；不因“刚登录”覆盖另一边仍确认有效的不同会话。
+7. 写入前备份；SQLite 单事务；YAML 保留其他 ltuid 条目并原子替换。
+
+## 自动链路
+
+```text
+Miao 原生登录/面板刷新结束
+  -> Miao 伴随 hook 仅发脱敏事件到 <Miao>/data/gsmiao-sync/events
+  -> GsCore 后台 consumer 原子 rename 领取 *.json
+  -> 读取两边只读快照，event plan（必要时验证冲突 SK）
+  -> 目标是 GsCore：本轮进程内按事务更新 GsCore DB
+  -> 目标是 Miao：写 0600 inbox 指令到 <Miao>/data/gsmiao-sync/inbox
+  -> Miao 伴随端每 3 秒扫描 inbox，经 MysUser/NoteUser 原生模型更新 CK/账号
+  -> 成功后删除 inbox 指令；事件原文进 processed/，失败重试后进 failed/
+```
+
+### 事件类型
+
+- `mys_login_success`：Miao `User.bing` 返回后，核对本地 MysUsers 确实保存了本次 cookie_token，且 xiaoyao YAML 存在，才发事件。
+- `panel_refresh_success`：Miao `Player.refreshProfile` 成功返回后发事件；同一分钟同凭据去重。
+- `panel_refresh_auth_failed`：只匹配 -100/登录失效/Cookie 失效等明确错误；超时、429、维护不发修复事件。
+
+### GsCore consumer
+
+- 在 GsCore 插件加载时若已有事件循环，启动后台 task；循环间隔 `event_poll_sec` 默认 3 秒。
+- `process_once` 是核心可测入口：先 `os.replace(original, name.processing.pid)` 原子领取，避免多实例重复。
+- GsCore 目标动作调用 `apply_miao_to_gscore`；如果计划动作没有产生任何写入，视为异常而不是静默归档。
+- Miao 目标动作生成指令；指令文件写完 fsync 后才归档原事件。
+- 解析/应用异常最多重试 `event_max_attempts` 默认 3 次；记录错误类型，不记录凭据。
+- processed 文件保留 7 天，failed 保留 30 天；`results.jsonl` 摘要保留作审计。
+
+### Miao inbox
+
+- `miao-inbox.js` 校验指令身份/完整性；原子领取并调用 `applyNativeDirective`。
+- native adapter 使用 `MysUser.create -> setCkData -> addUid -> save -> NoteUser.addMysUser/save`。
+- YAML 只更新 stuid 与指令一致的 entry；若需新增但 UID 归属不唯一则拒绝，不猜测。
+- 失败文件保留 `.failed` 诊断（可能含凭据，权限 600），成功立即删除。
+
+## 已修复的审查项
+
+- plan_id 只哈希 actions，忽略 generated_at/warnings。
+- 确认命令接受有无 `gs` 前缀。
+- GsCore 原神读取列 `uid`。
+- SK 验证仅明确认证错误返回 False；其他错误 None。
+- Miao SK YAML 按 stuid 分账号解析/更新，不把第一条复制给所有条目。
+- Cookie v1/v2 分别序列化。
+- GsBind-only 用户参与计划；缺 SK/CK 的不完整凭据显式冲突，禁止幽灵计划。
+- 损坏 JSON 只解析一次；文件锁移到线程并加陈旧清理；主人路径来自 config；多行 gsuser 不在歧义时猜测。
+- Miao refresh 按玩家游戏解析 ltuid；状态命令限主人；路径基于插件位置；登录事件核对本次 CK 真正保存。
+
+## 测试
+
+- Python：15 项。包含 SQLite 真库往返幂等、gs_uid 读取、多 ltuid YAML 隔离、事件创建 GsCore、坏事件重试不应用。
+- Node：4 项纯函数测试（错误分类、身份校验、无凭据事件、spool 原子幂等）。
+- Miao 真实加载器：插件数由 43→44；普通测试用户执行状态命令被主人权限拒绝。
+
+## 仍请重点审查 / 尚未实测
+
+1. `applyNativeDirective`（Miao 在线应用 inbox）只做了加载/语法和纯函数验证，尚未用隔离 Miao DB 做端到端真实写入；尤其确认 `MysUser.setCkData`、`addMysUser` 在当前 Miao 版本缓存语义。
+2. GsCore 后台 task 由导入时 running loop 启动；尚未在实际长期运行 GsCore 进程中观察多轮轮询。`process_once` 集成测试已通过。
+3. 目前只有 Miao 端原生 hook。GsCore 自己扫码登录/刷新面板尚未发事件；因此自动修复方向当前是 Miao 事件 → GsCore 自己写，以及 Miao 认证失效 → GsCore 下发 Miao inbox。GsCore 登录后自动推 Miao 仍需 GsCore 原生 hook。
+4. 事件重试编号会形成 `id.retry1.retry2.json` 这类文件名；幂等/归档已测试基础路径，建议审查重复投递与极端崩溃窗口。
+5. inbox 失败文件含原始凭据且当前不自动清理，需评估加密/保留周期；成功的正文会立即删除。
+6. `apply_miao_to_gscore` 对同一 bot+QQ 的多条 `mys_id IS NULL` 记录拒绝猜测；此时会报错/重试，需要人工整理旧记录。

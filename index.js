@@ -4,9 +4,32 @@ import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import plugin from '../../lib/plugins/plugin.js'
 import { classifyError, makeEvent, parseCookie, publishEvent } from './miao-core.js'
+import { processInbox, updateSkYaml } from './miao-inbox.js'
 
 const INSTALLED = Symbol.for('gsmiao-sync.miao.hooks.v1')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+let inboxTimer = null
+
+async function applyNativeDirective(d) {
+  const NoteUser = (await import('../genshin/model/mys/NoteUser.js')).default
+  const MysUser = (await import('../genshin/model/mys/MysUser.js')).default
+  const e = { user_id: d.qq }
+  const user = await NoteUser.create(e)
+  const mys = await MysUser.create(d.ltuid)
+  if (!mys) throw new Error('mys_user_unavailable')
+  mys.setCkData({ ck: d.ck, type: 'mys', device: d.device || mys.device })
+  for (const [game, uids] of Object.entries(d.uids || {})) for (const uid of uids || []) mys.addUid(uid, game)
+  await mys.save()
+  await user.addMysUser(mys)
+  await user.save()
+  updateSkYaml(path.join(ROOT, 'plugins', 'xiaoyao-cvs-plugin', 'data', 'yaml', `${d.qq}.yaml`), d)
+}
+
+function startInboxWatcher() {
+  if (inboxTimer) return
+  inboxTimer = setInterval(() => { processInbox(ROOT, applyNativeDirective).catch(() => {}) }, 3000)
+  inboxTimer.unref?.()
+}
 
 async function resolveMysContext(e = {}, uid = '', game = 'gs') {
   const raw = String(e?.ck || e?.cookie || '')
@@ -97,6 +120,7 @@ export async function installNativeHooks() {
 }
 
 await installNativeHooks()
+startInboxWatcher()
 
 export class GsMiaoSyncMiao extends plugin {
   constructor() {
